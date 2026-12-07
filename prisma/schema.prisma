@@ -1,0 +1,65 @@
+// Friends Club database schema.
+// After editing: `npm run db:migrate -- --name <change>` creates a migration and regenerates the client.
+
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "esm"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+/// Access level of an app user. Checked by the authorize() middleware.
+enum Role {
+  ADMIN
+  EMP
+}
+
+enum MemberPlan {
+  Basic
+  Gold
+  Platinum
+}
+
+enum MemberStatus {
+  Active
+  Pending
+  Expired
+}
+
+/// People who log in to the app.
+model User {
+  id        String   @id @default(uuid())
+  name      String
+  username  String   @unique
+  email     String?  @unique
+  mobile    String?
+  password  String
+  userType  Role     @default(EMP)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  membersCreated Member[] @relation("MemberCreatedBy")
+
+  @@map("users")
+}
+
+/// Club members managed from the app.
+model Member {
+  id          String       @id @default(uuid())
+  name        String
+  email       String       @unique
+  phone       String
+  plan        MemberPlan   @default(Basic)
+  status      MemberStatus @default(Active)
+  createdById String?
+  createdBy   User?        @relation("MemberCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  @@index([status])
+  @@map("members")
+}
