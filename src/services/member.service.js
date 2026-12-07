@@ -1,21 +1,37 @@
 import { prisma } from '../lib/prisma.js';
+import { Prisma } from '../generated/prisma/client.ts';
 import { ApiError } from '../utils/ApiError.js';
 import { toPrismaPage, buildMeta } from '../utils/pagination.js';
+import { nextMemberId } from '../utils/memberId.js';
 
-const buildWhere = ({ search, plan, status }) => ({
-  ...(plan && { plan }),
+const buildWhere = ({ search, memberType, status }) => ({
+  ...(memberType && { memberType }),
   ...(status && { status }),
   ...(search && {
     OR: [
-      { name: { contains: search, mode: 'insensitive' } },
+      { memberId: { contains: search, mode: 'insensitive' } },
+      { firstName: { contains: search, mode: 'insensitive' } },
+      { lastName: { contains: search, mode: 'insensitive' } },
       { email: { contains: search, mode: 'insensitive' } },
-      { phone: { contains: search } },
+      { panNo: { contains: search, mode: 'insensitive' } },
+      { mobile: { contains: search } },
     ],
   }),
 });
 
-// Who created the member, without loading the whole user.
-const include = { createdBy: { select: { id: true, name: true } } };
+const createdBy = { select: { id: true, name: true } };
+const dependentsSelect = { select: { id: true, name: true, dob: true }, orderBy: { id: 'asc' } };
+
+// List rows stay light (dependent count); the detail view carries the full list.
+const listInclude = { createdBy, _count: { select: { dependents: true } } };
+const detailInclude = { createdBy, dependents: dependentsSelect };
+
+const isMemberIdConflict = (error) =>
+  error instanceof Prisma.PrismaClientKnownRequestError &&
+  error.code === 'P2002' &&
+  JSON.stringify(error.meta ?? {}).includes('member_id');
+
+const fullName = ({ firstName, lastName }) => `${firstName} ${lastName}`;
 
 export const memberService = {
   async list(query) {
@@ -23,7 +39,7 @@ export const memberService = {
     const [items, total] = await prisma.$transaction([
       prisma.member.findMany({
         where,
-        include,
+        include: listInclude,
         orderBy: { [query.sortBy]: query.sortOrder },
         ...toPrismaPage(query),
       }),
@@ -33,20 +49,57 @@ export const memberService = {
   },
 
   async getById(id) {
-    const member = await prisma.member.findUnique({ where: { id }, include });
+    const member = await prisma.member.findUnique({ where: { id }, include: detailInclude });
     if (!member) throw ApiError.notFound('Member not found');
     return member;
   },
 
-  create(data, currentUser) {
-    return prisma.member.create({ data: { ...data, createdById: currentUser.id }, include });
+  /**
+   * memberId comes from the name + mobile. If two requests grab the same id at
+   * the same moment, the unique index rejects one and we retry with the next id.
+   */
+  async create(data, currentUser) {
+    const { dependents, ...rest } = data;
+    for (let attempt = 1; ; attempt += 1) {
+      const memberId = await nextMemberId(prisma, fullName(rest), rest.mobile);
+      try {
+        return await prisma.member.create({
+          data: { ...rest, memberId, createdById: currentUser.id, dependents: { create: dependents } },
+          include: detailInclude,
+        });
+      } catch (error) {
+        if (!isMemberIdConflict(error) || attempt >= 5) throw error;
+      }
+    }
   },
 
-  /** Missing id -> Prisma P2025 -> 404 via the error handler. */
-  update(id, data) {
-    return prisma.member.update({ where: { id }, data, include });
+  /** memberId is permanent. Dependents, when sent, replace the whole list. */
+  async update(id, data) {
+    const { dependents, ...rest } = data;
+
+    // Turning the spouse on without a name only makes sense if one is already stored.
+    if (rest.hasSpouse === true && rest.spouseName === undefined) {
+      const current = await prisma.member.findUnique({ where: { id }, select: { spouseName: true } });
+      if (!current) throw ApiError.notFound('Member not found');
+      if (!current.spouseName) {
+        throw new ApiError(422, 'Spouse name is required', {
+          errors: [{ field: 'spouseName', message: 'Spouse name is required' }],
+        });
+      }
+    }
+
+    // Missing id -> P2025 -> 404 via the error handler.
+    return prisma.member.update({
+      where: { id },
+      data: {
+        ...rest,
+        ...(dependents && { dependents: { deleteMany: {}, create: dependents } }),
+      },
+      include: detailInclude,
+    });
   },
 
+  /** Dependents are removed with the member (onDelete: Cascade). */
   async remove(id) {
     await prisma.member.delete({ where: { id } });
   },

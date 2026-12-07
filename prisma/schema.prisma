@@ -11,27 +11,44 @@ datasource db {
   provider = "postgresql"
 }
 
-/// Access level of an app user. Checked by the authorize() middleware.
+/* ============================== enums ============================== */
+
+/// ADMIN = full access to everything. EMP = only what UserPermission grants.
 enum Role {
   ADMIN
   EMP
 }
 
-enum MemberPlan {
-  Basic
-  Gold
-  Platinum
+/// App modules that permissions are granted on. Add a value here for each new screen/resource.
+enum Module {
+  USERS
+  MEMBERS
+}
+
+enum NamePrefix {
+  Mr
+  Mrs
+  Ms
+  Miss
+  Dr
+  Prof
+}
+
+enum MemberType {
+  Patron
+  LifeMember
 }
 
 enum MemberStatus {
   Active
-  Pending
-  Expired
+  Inactive
 }
+
+/* ============================== users ============================== */
 
 /// People who log in to the app.
 model User {
-  id        String   @id @default(uuid())
+  id        Int      @id @default(autoincrement())
   name      String
   username  String   @unique
   email     String?  @unique
@@ -42,24 +59,100 @@ model User {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  membersCreated Member[] @relation("MemberCreatedBy")
+  permissions    UserPermission[]
+  membersCreated Member[]         @relation("MemberCreatedBy")
 
   @@map("users")
 }
 
-/// Club members managed from the app.
+/// What an EMP user may do in one module. One row per (user, module).
+/// ADMIN users don't need rows: they always have full access.
+model UserPermission {
+  id        Int     @id @default(autoincrement())
+  userId    Int
+  user      User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  module    Module
+  canView   Boolean @default(false)
+  canCreate Boolean @default(false)
+  canUpdate Boolean @default(false)
+  canDelete Boolean @default(false)
+
+  @@unique([userId, module])
+  @@map("user_permissions")
+}
+
+/* ============================= members ============================= */
+
+/// Club members.
 model Member {
-  id          String       @id @default(uuid())
-  name        String
-  email       String       @unique
-  phone       String
-  plan        MemberPlan   @default(Basic)
-  status      MemberStatus @default(Active)
-  createdById String?
-  createdBy   User?        @relation("MemberCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
-  createdAt   DateTime     @default(now())
-  updatedAt   DateTime     @updatedAt
+  id       Int    @id @default(autoincrement())
+  /// Human-friendly unique id from name + mobile, e.g. "DEE1223" (see utils/memberId.js).
+  /// Set once on create; doesn't change if the name or mobile is edited later.
+  memberId String @unique @map("member_id")
+
+  // --- personal ---
+  prefix    NamePrefix
+  firstName String
+  lastName  String
+  dob       DateTime?  @db.Date
+  mobile    String
+  email     String?
+  email2    String?
+  panNo     String?    @unique
+
+  // --- spouse (only filled when hasSpouse) ---
+  hasSpouse    Boolean     @default(false)
+  spousePrefix NamePrefix?
+  spouseName   String?
+  spouseDob    DateTime?   @db.Date
+  marriageDate DateTime?   @db.Date
+  spouseMobile String?
+  spouseEmail  String?
+
+  // --- children ---
+  dependents MemberDependent[]
+
+  // --- residential address ---
+  resAddress1 String?
+  resAddress2 String?
+  resCity     String?
+  resPincode  String?
+
+  // --- billing address ---
+  billAddress1 String?
+  billAddress2 String?
+  billCity     String?
+  billPincode  String?
+
+  // --- member info ---
+  resTel1    String?
+  resTel2    String?
+  officeTel1 String?
+  joinDate   DateTime     @db.Date
+  memberType MemberType
+  status     MemberStatus @default(Active)
+
+  createdById Int?
+  createdBy   User?    @relation("MemberCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
 
   @@index([status])
+  @@index([memberType])
+  @@index([mobile])
   @@map("members")
+}
+
+/// A member's dependent (child). A member can have any number.
+model MemberDependent {
+  id          Int       @id @default(autoincrement())
+  /// FK to members.id (named memberRefId so it isn't confused with the member_id code).
+  memberRefId Int
+  member      Member    @relation(fields: [memberRefId], references: [id], onDelete: Cascade)
+  name        String
+  dob         DateTime? @db.Date
+  createdAt   DateTime  @default(now())
+
+  @@index([memberRefId])
+  @@map("member_dependents")
 }

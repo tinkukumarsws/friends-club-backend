@@ -12,5 +12,7 @@ const adapter = new PrismaPg({ connectionString: env.DATABASE_URL });
 export const prisma = new PrismaClient({
   adapter,
   omit: { user: { password: true } },
-  log: env.isDevelopment ? ['warn', 'error'] : ['error'],
+  // Query errors aren't logged here: the global error handler logs real failures (5xx)
+  // and expected ones (duplicate, not found) shouldn't spam the console.
+  log: ['warn'],
 });

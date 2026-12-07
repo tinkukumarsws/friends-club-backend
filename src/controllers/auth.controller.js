@@ -16,6 +16,12 @@ export const authController = {
     sendSuccess(res, { data: req.user });
   },
 
+  /** PATCH /auth/me — name, email, mobile only */
+  async updateProfile(req, res) {
+    const user = await authService.updateProfile(req.user.id, req.body);
+    sendSuccess(res, { data: user, message: 'Profile updated successfully' });
+  },
+
   /** PATCH /auth/change-password */
   async changePassword(req, res) {
     await authService.changePassword(req.user.id, req.body);

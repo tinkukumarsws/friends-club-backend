@@ -6,7 +6,8 @@ import { z } from 'zod';
 const emptyToNull = (value) => (typeof value === 'string' && value.trim() === '' ? null : value);
 
 export const fields = {
-  id: z.uuid('Invalid id'),
+  // Auto-increment ids arrive as strings in the URL ("/users/12"), so coerce.
+  id: z.coerce.number({ error: 'Invalid id' }).int('Invalid id').positive('Invalid id'),
 
   name: z
     .string({ error: 'Name is required' })

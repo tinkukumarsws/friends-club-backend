@@ -1,7 +1,9 @@
 /**
- * Seed data: an admin, a staff user and some members.
- * Run with `npm run db:seed` (also runs after `npm run db:reset`).
- * Safe to run more than once: it upserts by unique fields.
+ * Seed: creates the first ADMIN user only. Everything else (more users,
+ * members) is added from the app; each member stores the id of the user
+ * who added it (members.createdById).
+ *
+ * Run with `npm run db:seed`. Safe to run more than once.
  */
 import bcrypt from 'bcryptjs';
 import { PrismaPg } from '@prisma/adapter-pg';
@@ -22,39 +24,19 @@ if (!ADMIN_PASSWORD) {
   process.exit(1);
 }
 
-const members = [
-  { name: 'Deepak Joshi', email: 'deepak@mail.com', phone: '+91 98450 11223', plan: 'Gold', status: 'Active' },
-  { name: 'Pooja Reddy', email: 'pooja@mail.com', phone: '+91 99001 44556', plan: 'Basic', status: 'Active' },
-  { name: 'Suresh Kumar', email: 'suresh@mail.com', phone: '+91 98860 77889', plan: 'Platinum', status: 'Active' },
-  { name: 'Kavya Menon', email: 'kavya@mail.com', phone: '+91 97400 22334', plan: 'Basic', status: 'Expired' },
-  { name: 'Amit Patel', email: 'amit@mail.com', phone: '+91 98200 55667', plan: 'Gold', status: 'Pending' },
-];
-
 async function main() {
-  const password = await bcrypt.hash(ADMIN_PASSWORD, 10);
-
   const admin = await prisma.user.upsert({
     where: { username: 'admin' },
     update: {},
-    create: { name: 'Admin', username: 'admin', email: ADMIN_EMAIL, password, userType: 'ADMIN' },
+    create: {
+      name: 'Admin',
+      username: 'admin',
+      email: ADMIN_EMAIL,
+      password: await bcrypt.hash(ADMIN_PASSWORD, 10),
+      userType: 'ADMIN',
+    },
   });
-
-  await prisma.user.upsert({
-    where: { username: 'staff' },
-    update: {},
-    create: { name: 'Staff User', username: 'staff', email: 'staff@friendsclub.app', password, userType: 'EMP' },
-  });
-
-  for (const member of members) {
-    await prisma.member.upsert({
-      where: { email: member.email },
-      update: {},
-      create: { ...member, createdById: admin.id },
-    });
-  }
-
-  console.log(`Seeded: admin (${ADMIN_EMAIL}), staff (staff@friendsclub.app), ${members.length} members.`);
-  console.log('Both users use SEED_ADMIN_PASSWORD from .env.');
+  console.log(`Seeded admin user #${admin.id} (${admin.email}). Password: SEED_ADMIN_PASSWORD from .env.`);
 }
 
 main()

@@ -1,8 +1,8 @@
 import { Router } from 'express';
 import { memberController } from '../controllers/member.controller.js';
 import { validate } from '../middlewares/validate.js';
-import { authorize } from '../middlewares/authorize.js';
-import { ROLES } from '../constants/roles.js';
+import { requirePermission } from '../middlewares/requirePermission.js';
+import { MODULES } from '../constants/permissions.js';
 import {
   listMembersSchema,
   getMemberSchema,
@@ -12,17 +12,16 @@ import {
 } from '../validations/member.validation.js';
 
 /**
- * Members: staff (ADMIN, EMP) can view / create / edit; only ADMIN can delete.
- * Authentication is already enforced in routes/index.js.
+ * Members. ADMIN has full access; other users need the MEMBERS module
+ * permission for each action. Authentication is enforced in routes/index.js.
  */
 const router = Router();
-const staff = authorize(ROLES.ADMIN, ROLES.EMP);
-const adminOnly = authorize(ROLES.ADMIN);
+const can = (action) => requirePermission(MODULES.MEMBERS, action);
 
-router.get('/', staff, validate(listMembersSchema), memberController.list);
-router.get('/:id', staff, validate(getMemberSchema), memberController.getById);
-router.post('/', staff, validate(createMemberSchema), memberController.create);
-router.patch('/:id', staff, validate(updateMemberSchema), memberController.update);
-router.delete('/:id', adminOnly, validate(deleteMemberSchema), memberController.remove);
+router.get('/', can('view'), validate(listMembersSchema), memberController.list);
+router.get('/:id', can('view'), validate(getMemberSchema), memberController.getById);
+router.post('/', can('create'), validate(createMemberSchema), memberController.create);
+router.patch('/:id', can('update'), validate(updateMemberSchema), memberController.update);
+router.delete('/:id', can('delete'), validate(deleteMemberSchema), memberController.remove);
 
 export default router;

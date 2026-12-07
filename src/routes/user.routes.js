@@ -1,8 +1,8 @@
 import { Router } from 'express';
 import { userController } from '../controllers/user.controller.js';
 import { validate } from '../middlewares/validate.js';
-import { authorize } from '../middlewares/authorize.js';
-import { ROLES } from '../constants/roles.js';
+import { requirePermission } from '../middlewares/requirePermission.js';
+import { MODULES } from '../constants/permissions.js';
 import {
   listUsersSchema,
   getUserSchema,
@@ -11,15 +11,17 @@ import {
   deleteUserSchema,
 } from '../validations/user.validation.js';
 
-/** User management: ADMIN only (authentication already enforced in routes/index.js). */
+/**
+ * User management. ADMIN has full access; other users need the USERS module
+ * permission for each action. Authentication is enforced in routes/index.js.
+ */
 const router = Router();
+const can = (action) => requirePermission(MODULES.USERS, action);
 
-router.use(authorize(ROLES.ADMIN));
-
-router.get('/', validate(listUsersSchema), userController.list);
-router.get('/:id', validate(getUserSchema), userController.getById);
-router.post('/', validate(createUserSchema), userController.create);
-router.patch('/:id', validate(updateUserSchema), userController.update);
-router.delete('/:id', validate(deleteUserSchema), userController.remove);
+router.get('/', can('view'), validate(listUsersSchema), userController.list);
+router.get('/:id', can('view'), validate(getUserSchema), userController.getById);
+router.post('/', can('create'), validate(createUserSchema), userController.create);
+router.patch('/:id', can('update'), validate(updateUserSchema), userController.update);
+router.delete('/:id', can('delete'), validate(deleteUserSchema), userController.remove);
 
 export default router;

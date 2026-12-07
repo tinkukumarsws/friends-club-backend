@@ -1,4 +1,5 @@
 import { prisma } from '../lib/prisma.js';
+import { userInclude } from '../lib/userSelect.js';
 import { ApiError } from '../utils/ApiError.js';
 import { comparePassword, hashPassword } from '../utils/password.js';
 import { signAccessToken, getTokenExpiry } from '../utils/jwt.js';
@@ -21,6 +22,7 @@ export const authService = {
         OR: [{ email: value.toLowerCase() }, { username: { equals: value, mode: 'insensitive' } }],
       },
       omit: { password: false },
+      include: userInclude, // login response carries permissions for the frontend menu
     });
 
     const valid = await comparePassword(password, user?.password ?? DUMMY_HASH);
@@ -32,6 +34,11 @@ export const authService = {
   login(user) {
     const accessToken = signAccessToken(user);
     return { accessToken, tokenType: 'Bearer', expiresIn: getTokenExpiry(accessToken), user };
+  },
+
+  /** Duplicate email -> 409 via the error handler. */
+  updateProfile(userId, data) {
+    return prisma.user.update({ where: { id: userId }, data, include: userInclude });
   },
 
   async changePassword(userId, { currentPassword, newPassword }) {

@@ -12,7 +12,7 @@ export const userController = {
   },
 
   async create(req, res) {
-    sendCreated(res, await userService.create(req.body), 'User created successfully');
+    sendCreated(res, await userService.create(req.body, req.user), 'User created successfully');
   },
 
   async update(req, res) {

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { Role } from '../generated/prisma/client.ts';
+import { Role, Module } from '../generated/prisma/client.ts';
 import { fields, idParamSchema, listQuerySchema } from './common.validation.js';
 
 const username = z
@@ -11,6 +11,26 @@ const username = z
 
 const userType = z.enum(Role, { error: `User type must be one of: ${Object.values(Role).join(', ')}` });
 
+/** One module's access. create / update / delete imply view. */
+const permission = z
+  .object({
+    module: z.enum(Module, { error: `Module must be one of: ${Object.values(Module).join(', ')}` }),
+    canView: z.boolean().default(false),
+    canCreate: z.boolean().default(false),
+    canUpdate: z.boolean().default(false),
+    canDelete: z.boolean().default(false),
+  })
+  .strict()
+  .transform((p) => ({ ...p, canView: p.canView || p.canCreate || p.canUpdate || p.canDelete }));
+
+/** Full set of a user's permissions; replaces the existing set when sent. One entry per module. */
+const permissions = z
+  .array(permission)
+  .max(Object.keys(Module).length)
+  .refine((list) => new Set(list.map((p) => p.module)).size === list.length, {
+    message: 'Each module can appear only once',
+  });
+
 // No defaults here: in Zod 4 defaults also fire inside .partial(), which would
 // silently overwrite fields on update. Defaults are added only for create.
 const userFields = {
@@ -21,6 +41,7 @@ const userFields = {
   password: fields.password,
   userType,
   isActive: z.boolean(),
+  permissions,
 };
 
 export const listUsersSchema = {
@@ -34,7 +55,12 @@ export const getUserSchema = { params: idParamSchema };
 
 export const createUserSchema = {
   body: z
-    .object({ ...userFields, userType: userType.default('EMP'), isActive: z.boolean().default(true) })
+    .object({
+      ...userFields,
+      userType: userType.default('EMP'),
+      isActive: z.boolean().default(true),
+      permissions: permissions.default([]),
+    })
     .strict(),
 };
 

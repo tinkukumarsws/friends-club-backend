@@ -10,7 +10,7 @@ export const JWT_ALGORITHM = 'HS256';
  */
 export const signAccessToken = (user) =>
   jwt.sign({ role: user.userType }, env.JWT_SECRET, {
-    subject: user.id,
+    subject: String(user.id), // JWT "sub" must be a string
     expiresIn: env.JWT_EXPIRES_IN,
     issuer: env.JWT_ISSUER,
     algorithm: JWT_ALGORITHM,

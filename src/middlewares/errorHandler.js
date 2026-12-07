@@ -14,11 +14,28 @@ const fromZod = (error) =>
     })),
   });
 
+// Which column(s) a unique-constraint error is about.
 const fieldsFromTarget = (meta) => {
-  const target = meta?.target ?? meta?.driverAdapterError?.cause?.constraint?.fields;
+  const cause = meta?.driverAdapterError?.cause;
+  const target = meta?.target ?? cause?.constraint?.fields;
   if (Array.isArray(target)) return target;
   if (typeof target === 'string') return [target];
+
+  // Driver adapters (Prisma 7) only give the index name, e.g. "users_username_key".
+  // Postgres names unique indexes <table>_<column(s)>_key.
+  const index = cause?.constraint?.index;
+  if (index && cause?.table) {
+    const columns = index.replace(new RegExp(`^${cause.table}_`), '').replace(/_key$/, '');
+    if (columns && columns !== index) return [columns];
+  }
   return [];
+};
+
+// DB column -> API field name, so clients can attach the error to the right input ("pan_no" -> "panNo").
+const toFieldName = (column) => column.replace(/_([a-z0-9])/g, (_, c) => c.toUpperCase());
+const humanize = (field) => {
+  const text = field.replace(/([A-Z])/g, ' $1').toLowerCase();
+  return text.charAt(0).toUpperCase() + text.slice(1);
 };
 
 // https://www.prisma.io/docs/orm/reference/error-reference
@@ -29,11 +46,11 @@ const fromPrismaKnown = (error) => {
   }
   switch (error.code) {
     case 'P2002': {
-      const fields = fieldsFromTarget(error.meta);
-      const label = fields.length ? fields.join(', ') : 'Value';
+      const fields = fieldsFromTarget(error.meta).map(toFieldName);
+      const label = fields.length ? fields.map(humanize).join(', ') : 'Value';
       return ApiError.conflict(`${label} already exists`, {
         code: 'DUPLICATE',
-        errors: fields.map((field) => ({ field, message: `${field} already exists` })),
+        errors: fields.map((field) => ({ field, message: `${humanize(field)} already exists` })),
       });
     }
     case 'P2025':

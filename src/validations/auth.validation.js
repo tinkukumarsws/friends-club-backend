@@ -21,6 +21,19 @@ export const loginSchema = {
     .transform((b) => ({ identifier: b.identifier || b.email || b.username, password: b.password })),
 };
 
+/** PATCH /auth/me — a user updating their own profile (role / status not allowed here). */
+export const updateProfileSchema = {
+  body: z
+    .object({
+      name: fields.name,
+      email: fields.optionalEmail,
+      mobile: fields.optionalMobile,
+    })
+    .partial()
+    .strict()
+    .refine((b) => Object.keys(b).length > 0, { message: 'Send at least one field to update' }),
+};
+
 /** PATCH /auth/change-password */
 export const changePasswordSchema = {
   body: z

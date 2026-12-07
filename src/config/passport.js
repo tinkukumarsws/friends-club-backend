@@ -5,6 +5,7 @@ import { env } from './env.js';
 import { JWT_ALGORITHM } from '../utils/jwt.js';
 import { authService } from '../services/auth.service.js';
 import { prisma } from '../lib/prisma.js';
+import { userInclude } from '../lib/userSelect.js';
 
 /**
  * "local": used only by POST /auth/login. Checks identifier (email or username) + password.
@@ -42,7 +43,10 @@ passport.use(
     },
     async (payload, done) => {
       try {
-        const user = await prisma.user.findUnique({ where: { id: payload.sub } });
+        const id = Number(payload.sub);
+        if (!Number.isInteger(id)) return done(null, false, { message: 'Invalid token' });
+        // Permissions come along so requirePermission() can check them without another query.
+        const user = await prisma.user.findUnique({ where: { id }, include: userInclude });
         if (!user) return done(null, false, { message: 'Account no longer exists' });
         if (!user.isActive) return done(null, false, { message: 'Account is deactivated' });
         return done(null, user);
