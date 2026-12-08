@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { NamePrefix, MemberType, MemberStatus } from '../generated/prisma/client.ts';
+import { NamePrefix, MemberType, MemberStatus, Gender } from '../generated/prisma/client.ts';
 import { fields, idParamSchema, listQuerySchema } from './common.validation.js';
 
 // '' from HTML forms becomes null, so optional fields can be cleared.
@@ -42,6 +42,14 @@ const panNo = optional(
     .regex(/^[A-Z]{5}\d{4}[A-Z]$/, 'Enter a valid PAN (e.g. ABCDE1234F)'),
 );
 
+// Aadhaar: 12 digits, can't start with 0 or 1. Spaces / dashes are allowed in input and stripped.
+const aadhaarNo = optional(
+  z
+    .string()
+    .transform((value) => value.replace(/[\s-]/g, ''))
+    .pipe(z.string().regex(/^[2-9]\d{11}$/, 'Enter a valid 12 digit Aadhaar number')),
+);
+
 const dependent = z
   .object({
     name: personName('Dependent name', 80),
@@ -49,7 +57,24 @@ const dependent = z
   })
   .strict();
 
-const SPOUSE_FIELDS = ['spousePrefix', 'spouseName', 'spouseDob', 'marriageDate', 'spouseMobile', 'spouseEmail'];
+/**
+ * Optional sections switched on by a flag (hasSpouse, hasNominee). Each needs a name when on,
+ * and has all its fields cleared when off.
+ */
+export const TOGGLE_SECTIONS = [
+  {
+    flag: 'hasSpouse',
+    nameField: 'spouseName',
+    label: 'Spouse name',
+    fields: ['spousePrefix', 'spouseName', 'spouseDob', 'marriageDate', 'spouseMobile', 'spouseEmail'],
+  },
+  {
+    flag: 'hasNominee',
+    nameField: 'nomineeName',
+    label: 'Nominee name',
+    fields: ['nomineePrefix', 'nomineeName', 'nomineeDob', 'nomineeMobile', 'nomineeEmail'],
+  },
+];
 
 // No defaults here (Zod 4 applies defaults inside .partial() too); create adds them.
 const memberFields = {
@@ -70,6 +95,14 @@ const memberFields = {
   spouseMobile: fields.optionalMobile,
   spouseEmail: fields.optionalEmail,
 
+  // Nominee
+  hasNominee: z.boolean(),
+  nomineePrefix: optional(enumOf(NamePrefix, 'Nominee prefix')),
+  nomineeName: optional(personName('Nominee name', 80)),
+  nomineeDob: optional(isoDate('Nominee date of birth')),
+  nomineeMobile: fields.optionalMobile,
+  nomineeEmail: fields.optionalEmail,
+
   // Dependents (children). When sent, replaces the whole list.
   dependents: z.array(dependent).max(20, 'At most 20 dependents'),
 
@@ -89,6 +122,9 @@ const memberFields = {
   resTel1: telephone('residence telephone'),
   resTel2: telephone('residence telephone'),
   officeTel1: telephone('office telephone'),
+  fax: telephone('fax number'),
+  sex: optional(enumOf(Gender, 'Sex')),
+  aadhaarNo,
   joinDate: isoDate('Join date', { allowFuture: true }),
   memberType: enumOf(MemberType, 'Member type'),
   panNo,
@@ -96,12 +132,14 @@ const memberFields = {
   status: enumOf(MemberStatus, 'Status'),
 };
 
-/** No spouse -> wipe spouse details. With a spouse -> spouse name is required. */
-const applySpouseRules = (body, ctx, missingName) => {
-  if (body.hasSpouse === false) {
-    for (const key of SPOUSE_FIELDS) body[key] = null;
-  } else if (body.hasSpouse === true && missingName(body)) {
-    ctx.addIssue({ code: 'custom', path: ['spouseName'], message: 'Spouse name is required' });
+/** Section off -> wipe its details. Section on -> its name is required. */
+const applyToggleRules = (body, ctx, missingName) => {
+  for (const { flag, nameField, label, fields: sectionFields } of TOGGLE_SECTIONS) {
+    if (body[flag] === false) {
+      for (const key of sectionFields) body[key] = null;
+    } else if (body[flag] === true && missingName(body, nameField)) {
+      ctx.addIssue({ code: 'custom', path: [nameField], message: `${label} is required` });
+    }
   }
   return body;
 };
@@ -121,11 +159,12 @@ export const createMemberSchema = {
     .object({
       ...memberFields,
       hasSpouse: memberFields.hasSpouse.default(false),
+      hasNominee: memberFields.hasNominee.default(false),
       dependents: memberFields.dependents.default([]),
       status: memberFields.status.default('Active'),
     })
     .strict()
-    .transform((body, ctx) => applySpouseRules(body, ctx, (b) => !b.spouseName)),
+    .transform((body, ctx) => applyToggleRules(body, ctx, (b, nameField) => !b[nameField])),
 };
 
 export const updateMemberSchema = {
@@ -135,9 +174,9 @@ export const updateMemberSchema = {
     .partial()
     .strict()
     .refine((b) => Object.keys(b).length > 0, { message: 'Send at least one field to update' })
-    // The stored spouse name may already exist, so only an explicit clear is rejected here;
-    // the service checks the stored value when hasSpouse is turned on without a name.
-    .transform((body, ctx) => applySpouseRules(body, ctx, (b) => b.spouseName === null)),
+    // The stored name may already exist, so only an explicit clear is rejected here;
+    // the service checks the stored value when a section is turned on without a name.
+    .transform((body, ctx) => applyToggleRules(body, ctx, (b, nameField) => b[nameField] === null)),
 };
 
 export const deleteMemberSchema = { params: idParamSchema };

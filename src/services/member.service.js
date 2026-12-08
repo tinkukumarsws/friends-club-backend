@@ -3,6 +3,7 @@ import { Prisma } from '../generated/prisma/client.ts';
 import { ApiError } from '../utils/ApiError.js';
 import { toPrismaPage, buildMeta } from '../utils/pagination.js';
 import { nextMemberId } from '../utils/memberId.js';
+import { TOGGLE_SECTIONS } from '../validations/member.validation.js';
 
 const buildWhere = ({ search, memberType, status }) => ({
   ...(memberType && { memberType }),
@@ -14,6 +15,8 @@ const buildWhere = ({ search, memberType, status }) => ({
       { lastName: { contains: search, mode: 'insensitive' } },
       { email: { contains: search, mode: 'insensitive' } },
       { panNo: { contains: search, mode: 'insensitive' } },
+      // Aadhaar is stored as digits only, so match the digits typed.
+      ...(/\d/.test(search) ? [{ aadhaarNo: { contains: search.replace(/\D/g, '') } }] : []),
       { mobile: { contains: search } },
     ],
   }),
@@ -77,15 +80,16 @@ export const memberService = {
   async update(id, data) {
     const { dependents, ...rest } = data;
 
-    // Turning the spouse on without a name only makes sense if one is already stored.
-    if (rest.hasSpouse === true && rest.spouseName === undefined) {
-      const current = await prisma.member.findUnique({ where: { id }, select: { spouseName: true } });
+    // Turning a section (spouse / nominee) on without a name only makes sense if one is already stored.
+    const needStoredName = TOGGLE_SECTIONS.filter(({ flag, nameField }) => rest[flag] === true && rest[nameField] === undefined);
+    if (needStoredName.length) {
+      const select = Object.fromEntries(needStoredName.map(({ nameField }) => [nameField, true]));
+      const current = await prisma.member.findUnique({ where: { id }, select });
       if (!current) throw ApiError.notFound('Member not found');
-      if (!current.spouseName) {
-        throw new ApiError(422, 'Spouse name is required', {
-          errors: [{ field: 'spouseName', message: 'Spouse name is required' }],
-        });
-      }
+      const errors = needStoredName
+        .filter(({ nameField }) => !current[nameField])
+        .map(({ nameField, label }) => ({ field: nameField, message: `${label} is required` }));
+      if (errors.length) throw new ApiError(422, errors[0].message, { errors });
     }
 
     // Missing id -> P2025 -> 404 via the error handler.

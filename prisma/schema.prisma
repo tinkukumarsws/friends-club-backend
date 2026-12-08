@@ -34,6 +34,12 @@ enum NamePrefix {
   Prof
 }
 
+enum Gender {
+  Male
+  Female
+  Other
+}
+
 enum MemberType {
   Patron
   LifeMember
@@ -109,6 +115,14 @@ model Member {
   spouseMobile String?
   spouseEmail  String?
 
+  // --- nominee (only filled when hasNominee) ---
+  hasNominee    Boolean     @default(false)
+  nomineePrefix NamePrefix?
+  nomineeName   String?
+  nomineeDob    DateTime?   @db.Date
+  nomineeMobile String?
+  nomineeEmail  String?
+
   // --- children ---
   dependents MemberDependent[]
 
@@ -128,6 +142,10 @@ model Member {
   resTel1    String?
   resTel2    String?
   officeTel1 String?
+  fax        String?
+  sex        Gender?
+  /// 12-digit Aadhaar number, stored as digits only.
+  aadhaarNo  String?      @unique
   joinDate   DateTime     @db.Date
   memberType MemberType
   status     MemberStatus @default(Active)

@@ -27,9 +27,10 @@ The seed creates only one login: `admin@friendsclub.app` (ADMIN), with the passw
 - **Member fields** are grouped as follows:
   - **Personal:** `prefix` (Mr, Mrs, Ms, Miss, Dr, Prof), `firstName`, `lastName`, `dob`, `mobile`, `email`.
   - **Spouse:** `hasSpouse`, `spousePrefix`, `spouseName`, `spouseDob`, `marriageDate`, `spouseMobile`, `spouseEmail`. If `hasSpouse` is true, `spouseName` is required. If it's false, all spouse fields are cleared.
+  - **Nominee:** `hasNominee`, `nomineePrefix`, `nomineeName`, `nomineeDob`, `nomineeMobile`, `nomineeEmail`. Same rules as the spouse: if `hasNominee` is true, `nomineeName` is required; if it's false, all nominee fields are cleared.
   - **Dependents (children):** the `member_dependents` table holds `{ name, dob? }`, up to 20 per member. Sending `dependents` replaces the whole list. Dependents are deleted with the member.
   - **Addresses:** residential `resAddress1`, `resAddress2`, `resCity`, `resPincode` and billing `billAddress1`, `billAddress2`, `billCity`, `billPincode`. Pincodes are 6 digits.
-  - **Member info:** `resTel1`, `resTel2`, `officeTel1`, `joinDate`, `memberType` (Patron, LifeMember), `panNo` (unique, upper-cased, `ABCDE1234F`), `email2`, `status` (Active, Inactive).
+  - **Member info:** `resTel1`, `resTel2`, `officeTel1`, `fax`, `sex` (Male, Female, Other), `aadhaarNo` (unique, 12 digits; spaces and dashes are stripped), `joinDate`, `memberType` (Patron, LifeMember), `panNo` (unique, upper-cased, `ABCDE1234F`), `email2`, `status` (Active, Inactive).
   - **Dates** are sent as `YYYY-MM-DD`. Birth and marriage dates can't be in the future. `''` clears any optional field.
 - **`user_permissions`** holds one row per user per module (`USERS`, `MEMBERS`), with `canView`, `canCreate`, `canUpdate` and `canDelete`. See "Access control" below.
 
