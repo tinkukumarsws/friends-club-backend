@@ -33,6 +33,11 @@ export const kotController = {
     sendSuccess(res, { data: kot, message: `KOT ${kot.kotNo} updated successfully` });
   },
 
+  async print(req, res) {
+    const kot = await kotService.markPrinted(req.validated.params.id);
+    sendSuccess(res, { data: kot, message: `KOT ${kot.kotNo} print #${kot.prn}` });
+  },
+
   async remove(req, res) {
     await kotService.remove(req.validated.params.id);
     sendSuccess(res, { data: { id: req.validated.params.id }, message: 'KOT deleted successfully' });

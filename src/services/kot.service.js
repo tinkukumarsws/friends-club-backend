@@ -230,6 +230,15 @@ export const kotService = {
     });
   },
 
+  /**
+   * Record a print: adds 1 to prn (the database does the counting, so two prints at once both count)
+   * and returns the full KOT to print. The client prints it; this can't know whether paper came out.
+   */
+  async markPrinted(id) {
+    const kot = await prisma.kot.update({ where: { id }, data: { prn: { increment: 1 } }, include: detailInclude });
+    return withTotals(kot);
+  },
+
   // Its lines go with it (ON DELETE CASCADE).
   async remove(id) {
     await prisma.kot.delete({ where: { id } });
@@ -268,14 +277,14 @@ export const kotService = {
     });
   },
 
-  /** Item picker: active items matching code or name (first 20). */
-  lookupItems({ search }) {
+  /** Item picker: active items matching code or name (first 20), leaving out `exclude` (already in the cart). */
+  lookupItems({ search, exclude = [] }) {
     const or = search && [
       { name: { contains: search, mode: 'insensitive' } },
       ...(/^\d{1,9}$/.test(search) ? [{ icode: Number(search) }] : []),
     ];
     return prisma.item.findMany({
-      where: { status: 'Active', ...(or && { OR: or }) },
+      where: { status: 'Active', ...(exclude.length && { icode: { notIn: exclude } }), ...(or && { OR: or }) },
       select: { icode: true, name: true, rate: true, tax: true, uom: true, shop: true },
       orderBy: { name: 'asc' },
       take: 20,

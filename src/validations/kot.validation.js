@@ -49,7 +49,14 @@ const kotItemFields = z
  * KOT is created (see kot.service.js), so they can't be typed or changed.
  */
 const kotFields = {
-  waiterNo: optionalText(20, 'Waiter No'),
+  waiterNo: z.preprocess(
+    emptyToNull,
+    z
+      .string({ error: 'Waiter is required' })
+      .trim()
+      .min(1, 'Waiter is required')
+      .max(20, 'Waiter No must be at most 20 characters'),
+  ),
   memberId: optionalText(30, 'Member ID'),
   tableNo: optionalText(20, 'Table No'),
   peopleOnTable: z.preprocess(
@@ -97,4 +104,22 @@ export const deleteKotSchema = { params: idParamSchema };
 /** ?search= for the member / item pickers. */
 export const lookupSchema = {
   query: z.object({ search: z.string().trim().max(100).optional() }),
+};
+
+/** Item picker: ?search=&exclude=12,45 (codes already in the cart are left out). */
+export const lookupItemsSchema = {
+  query: z.object({
+    search: z.string().trim().max(100).optional(),
+    exclude: z
+      .string()
+      .max(3000)
+      .optional()
+      .transform((s) =>
+        (s ?? '')
+          .split(',')
+          .map((v) => Number(v.trim()))
+          .filter((n) => Number.isInteger(n) && n > 0)
+          .slice(0, 300),
+      ),
+  }),
 };
