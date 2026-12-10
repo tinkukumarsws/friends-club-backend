@@ -23,10 +23,17 @@ const personName = (label, max = 50) =>
     .min(1, `${label} is required`)
     .max(max, `${label} must be at most ${max} characters`);
 
-const mobile = z
-  .string({ error: 'Mobile is required' })
-  .trim()
-  .regex(/^[6-9]\d{9}$/, 'Enter a valid 10 digit mobile number');
+// Older records use 0 for "no mobile": '', null, 0 or "000" are all saved as null.
+const zeroToNull = (value) => (/^\s*0*\s*$/.test(String(value ?? '')) ? null : value);
+const mobile = z.preprocess(
+  zeroToNull,
+  z
+    .string()
+    .trim()
+    .regex(/^[6-9]\d{9}$/, 'Enter a valid 10 digit mobile number')
+    .nullable()
+    .optional(),
+);
 
 // Landlines: digits with optional +, spaces, dashes or STD-code brackets.
 const telephone = (label) => optional(z.string().trim().regex(/^\+?[\d\s()-]{6,20}$/, `Enter a valid ${label}`));
@@ -54,6 +61,7 @@ const dependent = z
   .object({
     name: personName('Dependent name', 80),
     dob: optional(isoDate('Dependent date of birth')),
+    mobile,
   })
   .strict();
 
@@ -79,9 +87,9 @@ export const TOGGLE_SECTIONS = [
 // No defaults here (Zod 4 applies defaults inside .partial() too); create adds them.
 const memberFields = {
   // Personal
-  prefix: enumOf(NamePrefix, 'Prefix'),
+  prefix: optional(enumOf(NamePrefix, 'Prefix')),
   firstName: personName('First name'),
-  lastName: personName('Last name'),
+  lastName: optional(personName('Last name')),
   dob: optional(isoDate('Date of birth')),
   mobile,
   email: fields.optionalEmail,
@@ -92,7 +100,7 @@ const memberFields = {
   spouseName: optional(personName('Spouse name', 80)),
   spouseDob: optional(isoDate('Spouse date of birth')),
   marriageDate: optional(isoDate('Marriage date')),
-  spouseMobile: fields.optionalMobile,
+  spouseMobile: mobile,
   spouseEmail: fields.optionalEmail,
 
   // Nominee
@@ -100,7 +108,7 @@ const memberFields = {
   nomineePrefix: optional(enumOf(NamePrefix, 'Nominee prefix')),
   nomineeName: optional(personName('Nominee name', 80)),
   nomineeDob: optional(isoDate('Nominee date of birth')),
-  nomineeMobile: fields.optionalMobile,
+  nomineeMobile: mobile,
   nomineeEmail: fields.optionalEmail,
 
   // Dependents (children). When sent, replaces the whole list.
@@ -122,11 +130,12 @@ const memberFields = {
   resTel1: telephone('residence telephone'),
   resTel2: telephone('residence telephone'),
   officeTel1: telephone('office telephone'),
+  officeTel2: telephone('office telephone'),
   fax: telephone('fax number'),
   sex: optional(enumOf(Gender, 'Sex')),
   aadhaarNo,
   joinDate: isoDate('Join date', { allowFuture: true }),
-  memberType: enumOf(MemberType, 'Member type'),
+  memberType: optional(enumOf(MemberType, 'Member type')),
   panNo,
   email2: fields.optionalEmail,
   status: enumOf(MemberStatus, 'Status'),
@@ -158,6 +167,15 @@ export const createMemberSchema = {
   body: z
     .object({
       ...memberFields,
+      // Optional: an existing member code (e.g. PCODE from the old register). Left out, one is generated.
+      // Only on create: the member id is permanent, so update doesn't accept it.
+      memberId: optional(
+        z
+          .string()
+          .trim()
+          .max(30, 'Member ID must be at most 30 characters')
+          .regex(/^[A-Za-z0-9/_-]+$/, 'Member ID can only have letters, digits, -, _ and /'),
+      ),
       hasSpouse: memberFields.hasSpouse.default(false),
       hasNominee: memberFields.hasNominee.default(false),
       dependents: memberFields.dependents.default([]),
@@ -180,3 +198,27 @@ export const updateMemberSchema = {
 };
 
 export const deleteMemberSchema = { params: idParamSchema };
+
+/** Most rows one import request may carry; the client sends a big file in batches. */
+export const IMPORT_BATCH_LIMIT = 100;
+
+/**
+ * Bulk import. Each row is checked with createMemberSchema in the service, so one bad row
+ * doesn't reject the batch; here we only check the envelope.
+ *   { members: [{ row: 2, data: { ...member } }, ...] }
+ */
+export const importMembersSchema = {
+  body: z
+    .object({
+      members: z
+        .array(
+          z.object({
+            row: z.number().int().positive(),
+            data: z.record(z.string(), z.unknown()),
+          }),
+        )
+        .min(1, 'Send at least one member')
+        .max(IMPORT_BATCH_LIMIT, `At most ${IMPORT_BATCH_LIMIT} members per request`),
+    })
+    .strict(),
+};

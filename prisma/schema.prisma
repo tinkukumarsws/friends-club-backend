@@ -11,7 +11,9 @@ datasource db {
   provider = "postgresql"
 }
 
-/* ============================== enums ============================== */
+/**
+ * ============================== enums ==============================
+ */
 
 /// ADMIN = full access to everything. EMP = only what UserPermission grants.
 enum Role {
@@ -32,6 +34,11 @@ enum NamePrefix {
   Miss
   Dr
   Prof
+  Brig
+  Hon
+  Capt
+  Bhai
+  Col
 }
 
 enum Gender {
@@ -43,6 +50,7 @@ enum Gender {
 enum MemberType {
   Patron
   LifeMember
+  Absentee
 }
 
 enum MemberStatus {
@@ -50,7 +58,9 @@ enum MemberStatus {
   Inactive
 }
 
-/* ============================== users ============================== */
+/**
+ * ============================== users ==============================
+ */
 
 /// People who log in to the app.
 model User {
@@ -87,7 +97,9 @@ model UserPermission {
   @@map("user_permissions")
 }
 
-/* ============================= members ============================= */
+/**
+ * ============================= members =============================
+ */
 
 /// Club members.
 model Member {
@@ -97,14 +109,14 @@ model Member {
   memberId String @unique @map("member_id")
 
   // --- personal ---
-  prefix    NamePrefix
+  prefix    NamePrefix?
   firstName String
-  lastName  String
-  dob       DateTime?  @db.Date
-  mobile    String
+  lastName  String?
+  dob       DateTime?   @db.Date
+  mobile    String?
   email     String?
   email2    String?
-  panNo     String?    @unique
+  panNo     String?     @unique
 
   // --- spouse (only filled when hasSpouse) ---
   hasSpouse    Boolean     @default(false)
@@ -142,12 +154,13 @@ model Member {
   resTel1    String?
   resTel2    String?
   officeTel1 String?
+  officeTel2 String?
   fax        String?
   sex        Gender?
   /// 12-digit Aadhaar number, stored as digits only.
   aadhaarNo  String?      @unique
   joinDate   DateTime     @db.Date
-  memberType MemberType
+  memberType MemberType?
   status     MemberStatus @default(Active)
 
   createdById Int?
@@ -169,6 +182,7 @@ model MemberDependent {
   member      Member    @relation(fields: [memberRefId], references: [id], onDelete: Cascade)
   name        String
   dob         DateTime? @db.Date
+  mobile      String?
   createdAt   DateTime  @default(now())
 
   @@index([memberRefId])

@@ -9,6 +9,7 @@ import {
   createMemberSchema,
   updateMemberSchema,
   deleteMemberSchema,
+  importMembersSchema,
 } from '../validations/member.validation.js';
 
 /**
@@ -21,6 +22,7 @@ const can = (action) => requirePermission(MODULES.MEMBERS, action);
 router.get('/', can('view'), validate(listMembersSchema), memberController.list);
 router.get('/:id', can('view'), validate(getMemberSchema), memberController.getById);
 router.post('/', can('create'), validate(createMemberSchema), memberController.create);
+router.post('/import', can('create'), validate(importMembersSchema), memberController.importMany);
 router.patch('/:id', can('update'), validate(updateMemberSchema), memberController.update);
 router.delete('/:id', can('delete'), validate(deleteMemberSchema), memberController.remove);
 

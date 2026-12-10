@@ -3,7 +3,9 @@ import { Prisma } from '../generated/prisma/client.ts';
 import { ApiError } from '../utils/ApiError.js';
 import { toPrismaPage, buildMeta } from '../utils/pagination.js';
 import { nextMemberId } from '../utils/memberId.js';
-import { TOGGLE_SECTIONS } from '../validations/member.validation.js';
+import { TOGGLE_SECTIONS, createMemberSchema } from '../validations/member.validation.js';
+import { toApiError } from '../middlewares/errorHandler.js';
+import { logger } from '../utils/logger.js';
 
 const buildWhere = ({ search, memberType, status }) => ({
   ...(memberType && { memberType }),
@@ -23,7 +25,7 @@ const buildWhere = ({ search, memberType, status }) => ({
 });
 
 const createdBy = { select: { id: true, name: true } };
-const dependentsSelect = { select: { id: true, name: true, dob: true }, orderBy: { id: 'asc' } };
+const dependentsSelect = { select: { id: true, name: true, dob: true, mobile: true }, orderBy: { id: 'asc' } };
 
 // List rows stay light (dependent count); the detail view carries the full list.
 const listInclude = { createdBy, _count: { select: { dependents: true } } };
@@ -34,7 +36,7 @@ const isMemberIdConflict = (error) =>
   error.code === 'P2002' &&
   JSON.stringify(error.meta ?? {}).includes('member_id');
 
-const fullName = ({ firstName, lastName }) => `${firstName} ${lastName}`;
+const fullName = ({ firstName, lastName }) => [firstName, lastName].filter(Boolean).join(' ');
 
 export const memberService = {
   async list(query) {
@@ -58,11 +60,18 @@ export const memberService = {
   },
 
   /**
-   * memberId comes from the name + mobile. If two requests grab the same id at
-   * the same moment, the unique index rejects one and we retry with the next id.
+   * memberId is the one sent (an existing member code), or else comes from the name + mobile.
+   * A sent id that's taken fails with "Member id already exists". For a generated one, if two
+   * requests grab the same id at the same moment, the unique index rejects one and we retry.
    */
   async create(data, currentUser) {
-    const { dependents, ...rest } = data;
+    const { dependents, memberId: givenId, ...rest } = data;
+    if (givenId) {
+      return prisma.member.create({
+        data: { ...rest, memberId: givenId, createdById: currentUser.id, dependents: { create: dependents } },
+        include: detailInclude,
+      });
+    }
     for (let attempt = 1; ; attempt += 1) {
       const memberId = await nextMemberId(prisma, fullName(rest), rest.mobile);
       try {
@@ -101,6 +110,33 @@ export const memberService = {
       },
       include: detailInclude,
     });
+  },
+
+  /**
+   * Bulk import: validate and create each row on its own, so good rows are saved even
+   * when others fail. Rows run one after another to keep member ids in file order.
+   * @returns {{ created: number, results: Array<{ row, success, memberId?, errors? }> }}
+   */
+  async importMany(rows, currentUser) {
+    const results = [];
+    for (const { row, data } of rows) {
+      const parsed = await createMemberSchema.body.safeParseAsync(data);
+      if (!parsed.success) {
+        results.push({ row, success: false, errors: parsed.error.issues.map((i) => i.message) });
+        continue;
+      }
+      try {
+        const member = await this.create(parsed.data, currentUser);
+        results.push({ row, success: true, memberId: member.memberId });
+      } catch (error) {
+        const apiError = toApiError(error);
+        if (!apiError) logger.error(`member import row ${row}`, error);
+        // Database down: every remaining row would fail the same way.
+        if (apiError?.statusCode === 503) throw apiError;
+        results.push({ row, success: false, errors: [apiError?.message ?? 'Could not save this row'] });
+      }
+    }
+    return { created: results.filter((r) => r.success).length, results };
   },
 
   /** Dependents are removed with the member (onDelete: Cascade). */

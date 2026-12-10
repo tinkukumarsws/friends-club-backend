@@ -64,7 +64,8 @@ const fromPrismaKnown = (error) => {
   }
 };
 
-const toApiError = (error) => {
+/** Known error -> ApiError, or null for unexpected ones. Also used by bulk import to report each row. */
+export const toApiError = (error) => {
   if (error instanceof ApiError) return error;
   if (error instanceof ZodError) return fromZod(error);
 

@@ -15,6 +15,11 @@ export const memberController = {
     sendCreated(res, await memberService.create(req.body, req.user), 'Member created successfully');
   },
 
+  async importMany(req, res) {
+    const result = await memberService.importMany(req.body.members, req.user);
+    sendSuccess(res, { data: result, message: `${result.created} of ${req.body.members.length} members imported` });
+  },
+
   async update(req, res) {
     const member = await memberService.update(req.validated.params.id, req.body);
     sendSuccess(res, { data: member, message: 'Member updated successfully' });
