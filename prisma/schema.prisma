@@ -27,6 +27,7 @@ enum Module {
   MEMBERS
   ITEMS
   WAITERS
+  KOT
 }
 
 enum NamePrefix {
@@ -139,6 +140,7 @@ model Member {
 
   // --- children ---
   dependents MemberDependent[]
+  kots       Kot[]
 
   // --- residential address ---
   resAddress1 String?
@@ -230,6 +232,7 @@ model Item {
   convRate Decimal?   @db.Decimal(14, 3)
   /// Inactive items stay on record but are no longer in use.
   status   ItemStatus @default(Active)
+  kotItems KotItem[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -260,6 +263,7 @@ model Waiter {
   post      String?      @map("w_post")
   /// Inactive waiters stay on record but no longer work here.
   status    WaiterStatus @default(Active)
+  kots      Kot[]
   createdAt DateTime     @default(now())
   updatedAt DateTime     @updatedAt
 
@@ -271,4 +275,96 @@ model Waiter {
 enum WaiterStatus {
   Active
   Inactive
+}
+
+/**
+ * =============================== kot ===============================
+ */
+
+/// Kitchen Order Ticket: one order taken at a table. Its items are in kot_items (one KOT, many items).
+model Kot {
+  id            Int           @id @default(autoincrement()) @map("kot_id")
+  kotNo         Int           @unique @map("kot_no")
+  kotDateTime   DateTime      @default(now()) @map("kot_datetime")
+  /// FK to waiters.waiter_no.
+  waiterNo      String?       @map("waiter_no")
+  waiter        Waiter?       @relation(fields: [waiterNo], references: [waiterNo], onUpdate: Cascade, onDelete: Restrict)
+  /// FK to members.member_id.
+  memberId      String?       @map("member_id")
+  member        Member?       @relation(fields: [memberId], references: [memberId], onUpdate: Cascade, onDelete: Restrict)
+  tableNo       String?       @map("table_no")
+  peopleOnTable Int?          @map("people_on_table")
+  /// Invoice series, number and date/time, filled when the KOT is billed.
+  invS          String?       @map("inv_s")
+  invNo         String?       @map("inv_no")
+  invDateTime   DateTime?     @map("inv_dt_time")
+  discount      Decimal       @default(0) @map("discount") @db.Decimal(14, 3)
+  taxAmt        Decimal       @default(0) @map("tax_amt") @db.Decimal(14, 3)
+  kitchen       String?       @map("kitchen")
+  /// Times the KOT has been printed (0 = not printed yet).
+  prn           Int           @default(0) @map("prn")
+  /// Member type at the time of the order (kept as text so it stays as it was).
+  memType       String?       @map("memtype")
+  status        KotStatus     @default(Open)
+  paymentStatus PaymentStatus @default(Unpaid) @map("payment_status")
+
+  items KotItem[]
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([kotDateTime])
+  @@index([waiterNo])
+  @@index([memberId])
+  @@unique([invS, invNo])
+  @@index([invNo])
+  @@index([status])
+  @@index([paymentStatus])
+  @@map("kot")
+}
+
+/// One item line of a KOT.
+model KotItem {
+  id       Int           @id @default(autoincrement()) @map("koi_id")
+  /// FK to kot.kot_id; deleting a KOT deletes its lines.
+  kotId    Int           @map("kot_id")
+  kot      Kot           @relation(fields: [kotId], references: [id], onDelete: Cascade)
+  /// FK to items.icode.
+  icode    Int           @map("icode")
+  item     Item          @relation(fields: [icode], references: [icode], onUpdate: Cascade, onDelete: Restrict)
+  /// Item name and rate copied at order time, so later item changes don't alter old KOTs.
+  itemName String        @map("item_name")
+  qty      Decimal       @db.Decimal(14, 3)
+  rate     Decimal       @db.Decimal(14, 3)
+  /// qty x rate
+  amount   Decimal       @db.Decimal(14, 3)
+  discount Decimal       @default(0) @db.Decimal(14, 3)
+  taxPer   Decimal       @default(0) @map("tax_per") @db.Decimal(14, 3)
+  taxAmt   Decimal       @default(0) @map("tax_amt") @db.Decimal(14, 3)
+  remarks  String?
+  status   KotItemStatus @default(Active)
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([kotId])
+  @@index([icode])
+  @@map("kot_items")
+}
+
+enum KotStatus {
+  Open
+  Billed
+  Cancelled
+}
+
+enum PaymentStatus {
+  Unpaid
+  Partial
+  Paid
+}
+
+enum KotItemStatus {
+  Active
+  Cancelled
 }

@@ -5,6 +5,7 @@ import userRoutes from './user.routes.js';
 import memberRoutes from './member.routes.js';
 import itemRoutes from './item.routes.js';
 import waiterRoutes from './waiter.routes.js';
+import kotRoutes from './kot.routes.js';
 
 const router = Router();
 
@@ -28,5 +29,6 @@ router.use('/users', userRoutes);
 router.use('/members', memberRoutes);
 router.use('/items', itemRoutes);
 router.use('/waiters', waiterRoutes);
+router.use('/kot', kotRoutes);
 
 export default router;
