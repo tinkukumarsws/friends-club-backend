@@ -25,6 +25,8 @@ enum Role {
 enum Module {
   USERS
   MEMBERS
+  ITEMS
+  WAITERS
 }
 
 enum NamePrefix {
@@ -187,4 +189,86 @@ model MemberDependent {
 
   @@index([memberRefId])
   @@map("member_dependents")
+}
+
+/**
+ * ============================== items ==============================
+ */
+
+/// Items sold by the club's shops (bar, kitchen, store...). Columns follow the item master sheet.
+/// shop, uom, taxType and category are free text so new values can be added; the app offers the
+/// values already in use as a dropdown.
+model Item {
+  id       Int        @id @default(autoincrement())
+  /// Item code (ICODE), unique. Import updates the item with the same code.
+  icode    Int        @unique
+  name     String
+  rate     Decimal?   @db.Decimal(14, 3)
+  shop     String?
+  disc     Decimal?   @db.Decimal(14, 3)
+  uom      String?
+  tax      Decimal?   @db.Decimal(14, 3)
+  taxType  String?
+  cogo     Decimal?   @db.Decimal(14, 3)
+  cogi     Decimal?   @db.Decimal(14, 3)
+  serEx    Decimal?   @db.Decimal(14, 3)
+  packing  Decimal?   @db.Decimal(14, 3)
+  category String?
+  discfb   Decimal?   @db.Decimal(14, 3)
+  cess     Decimal?   @db.Decimal(14, 3)
+  /// HSN code, kept as text so leading zeros survive.
+  hsn      String?
+  stat     Int?
+  curQty   Decimal?   @db.Decimal(14, 3)
+  minQty   Decimal?   @db.Decimal(14, 3)
+  reQty    Decimal?   @db.Decimal(14, 3)
+  maxQty   Decimal?   @db.Decimal(14, 3)
+  mrp      Decimal?   @db.Decimal(14, 3)
+  packSize Decimal?   @db.Decimal(14, 3)
+  rateUom  String?
+  recConv  Decimal?   @db.Decimal(14, 3)
+  convRate Decimal?   @db.Decimal(14, 3)
+  /// Inactive items stay on record but are no longer in use.
+  status   ItemStatus @default(Active)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([name])
+  @@index([shop])
+  @@index([category])
+  @@index([status])
+  @@map("items")
+}
+
+enum ItemStatus {
+  Active
+  Inactive
+}
+
+/**
+ * ============================= waiters =============================
+ */
+
+/// Waiters / service staff. Column names follow the old system (waiter_no, w_name, w_post).
+model Waiter {
+  id        Int          @id @default(autoincrement())
+  /// The waiter's number, unique (e.g. "W12" or "105").
+  waiterNo  String       @unique @map("waiter_no")
+  name      String       @map("w_name")
+  /// Post / position: one of the fixed posts in src/constants/waiterPosts.js.
+  post      String?      @map("w_post")
+  /// Inactive waiters stay on record but no longer work here.
+  status    WaiterStatus @default(Active)
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+
+  @@index([name])
+  @@index([status])
+  @@map("waiters")
+}
+
+enum WaiterStatus {
+  Active
+  Inactive
 }

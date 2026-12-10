@@ -3,6 +3,8 @@ import { authenticate } from '../middlewares/authenticate.js';
 import { publicAuthRoutes, authRoutes } from './auth.routes.js';
 import userRoutes from './user.routes.js';
 import memberRoutes from './member.routes.js';
+import itemRoutes from './item.routes.js';
+import waiterRoutes from './waiter.routes.js';
 
 const router = Router();
 
@@ -24,5 +26,7 @@ router.use(authenticate);
 router.use('/auth', authRoutes);
 router.use('/users', userRoutes);
 router.use('/members', memberRoutes);
+router.use('/items', itemRoutes);
+router.use('/waiters', waiterRoutes);
 
 export default router;
