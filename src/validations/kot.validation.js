@@ -1,14 +1,14 @@
 import { z } from 'zod';
 import { KotStatus, PaymentStatus, KotItemStatus } from '../generated/prisma/client.ts';
 import { idParamSchema, listQuerySchema } from './common.validation.js';
-import { INVOICE_SERIES, KITCHENS, normalizeCode } from '../constants/kotOptions.js';
+import { KITCHENS, normalizeCode } from '../constants/kotOptions.js';
 
-const enumOf = (values, label) => z.enum(values, { error: `${label} must be one of: ${Object.values(values).join(', ')}` });
+export const enumOf = (values, label) => z.enum(values, { error: `${label} must be one of: ${Object.values(values).join(', ')}` });
 
 // '' from HTML forms becomes null, so optional fields can be cleared.
-const emptyToNull = (value) => (typeof value === 'string' && value.trim() === '' ? null : value);
+export const emptyToNull = (value) => (typeof value === 'string' && value.trim() === '' ? null : value);
 
-const optionalText = (max, label) =>
+export const optionalText = (max, label) =>
   z.preprocess(emptyToNull, z.string().trim().max(max, `${label} must be at most ${max} characters`).nullable().optional());
 
 /** Money / quantity: number or numeric text, at most 3 decimals, never negative. */
@@ -19,10 +19,10 @@ const amount = (label) =>
     .max(99_999_999_999, `${label} is too large`)
     .refine((n) => Number.isInteger(Math.round(n * 1000)), `${label} can have at most 3 decimals`);
 
-const optionalAmount = (label) => z.preprocess(emptyToNull, amount(label).nullable().optional());
+export const optionalAmount = (label) => z.preprocess(emptyToNull, amount(label).nullable().optional());
 
 /** Required, one of a fixed list (case doesn't matter). */
-const requiredChoice = (values, label) =>
+export const requiredChoice = (values, label) =>
   z.preprocess(
     (v) => normalizeCode(emptyToNull(v)),
     z.enum(values, {
@@ -42,8 +42,8 @@ const kotItemFields = z
   .strict();
 
 /**
- * KOT No / date-time and invoice No / date-time are not accepted: the server sets them when the
- * KOT is created (see kot.service.js), so they can't be typed or changed.
+ * KOT No / date-time are not accepted: the server sets them when the KOT is created (see
+ * kot.service.js). The invoice series / No are on the bill (bill.validation.js).
  */
 const kotFields = {
   waiterNo: z.preprocess(
@@ -60,14 +60,13 @@ const kotFields = {
     emptyToNull,
     z.coerce.number({ error: 'Cover must be a number' }).int('Cover must be a whole number').min(0).max(999).nullable().optional(),
   ),
-  invS: requiredChoice(INVOICE_SERIES, 'Invoice series'),
   discount: optionalAmount('Discount'),
   // No longer asked for in the form; still accepted if sent.
   kitchen: z.preprocess((v) => normalizeCode(emptyToNull(v)), z.enum(KITCHENS, { error: `Kitchen must be one of: ${KITCHENS.join(', ')}` }).nullable().optional()),
   // Left out -> the member's type.
   memType: optionalText(30, 'Member type'),
-  status: enumOf(KotStatus, 'Status').optional(),
-  paymentStatus: enumOf(PaymentStatus, 'Payment status').optional(),
+  // Billed and the payment status are set by the bill (bill.service.js), not here.
+  status: z.enum([KotStatus.Open, KotStatus.Cancelled], { error: 'Status must be Open or Cancelled' }).optional(),
   items: z.array(kotItemFields).min(1, 'Add at least one item').max(200, 'At most 200 items per KOT'),
 };
 

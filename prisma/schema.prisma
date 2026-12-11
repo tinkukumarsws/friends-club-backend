@@ -28,6 +28,7 @@ enum Module {
   ITEMS
   WAITERS
   KOT
+  BILLING
 }
 
 enum NamePrefix {
@@ -141,6 +142,7 @@ model Member {
   // --- children ---
   dependents MemberDependent[]
   kots       Kot[]
+  bills      Bill[]
 
   // --- residential address ---
   resAddress1 String?
@@ -289,10 +291,9 @@ model Kot {
   tableNo       String?       @map("table_no")
   /// Covers: number of people served at the table.
   cover         Int?          @map("cover")
-  /// Invoice series, number and date/time, filled when the KOT is billed.
-  invS          String?       @map("inv_s")
-  invNo         String?       @map("inv_no")
-  invDateTime   DateTime?     @map("inv_dt_time")
+  /// The bill this KOT is on (null = not billed yet). Invoice No lives on the bill.
+  billId        Int?          @map("bill_id")
+  bill          Bill?         @relation(fields: [billId], references: [id], onDelete: SetNull)
   discount      Decimal       @default(0) @map("discount") @db.Decimal(14, 3)
   taxAmt        Decimal       @default(0) @map("tax_amt") @db.Decimal(14, 3)
   kitchen       String?       @map("kitchen")
@@ -308,11 +309,10 @@ model Kot {
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
-  @@unique([invS, invNo])
   @@index([kotDateTime])
   @@index([waiterNo])
   @@index([memberId])
-  @@index([invNo])
+  @@index([billId])
   @@index([status])
   @@index([paymentStatus])
   @@map("kot")
@@ -360,6 +360,63 @@ enum PaymentStatus {
 }
 
 enum KotItemStatus {
+  Active
+  Cancelled
+}
+
+/**
+ * =============================== bill ===============================
+ */
+
+/// One bill for one or more KOTs (e.g. a member's two orders paid together). Gets the invoice No.
+model Bill {
+  id            Int           @id @default(autoincrement()) @map("bill_id")
+  billNo        Int           @unique @map("bill_no")
+  billDateTime  DateTime      @default(now()) @map("bill_datetime")
+  /// Invoice series (constants/kotOptions.js) and the next number in it.
+  invS          String        @map("inv_s")
+  invNo         String        @map("inv_no")
+  /// FK to members.member_id (the KOTs' member, if any).
+  memberId      String?       @map("member_id")
+  member        Member?       @relation(fields: [memberId], references: [memberId], onUpdate: Cascade, onDelete: Restrict)
+  /// Table(s) of its KOTs, e.g. "4" or "4, 6".
+  tableNo       String?       @map("table_no")
+  /// KOT Nos billed, kept even if the bill is cancelled and its KOTs released.
+  kotNos        Int[]         @map("kot_nos")
+  /// Totals when billed. subTotal = KOTs' item amounts less their KOT discounts; total = subTotal + tax - discount.
+  subTotal      Decimal       @default(0) @map("sub_total") @db.Decimal(14, 3)
+  taxAmt        Decimal       @default(0) @map("tax_amt") @db.Decimal(14, 3)
+  /// Bill discount, on top of any KOT discounts.
+  discount      Decimal       @default(0) @map("discount") @db.Decimal(14, 3)
+  total         Decimal       @default(0) @map("total") @db.Decimal(14, 3)
+  paymentMode   PaymentMode?  @map("payment_mode")
+  paymentStatus PaymentStatus @default(Unpaid) @map("payment_status")
+  status        BillStatus    @default(Active)
+  /// Times printed (0 = not printed yet).
+  prn           Int           @default(0) @map("prn")
+  remarks       String?
+
+  kots Kot[]
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@unique([invS, invNo])
+  @@index([billDateTime])
+  @@index([memberId])
+  @@index([status])
+  @@index([paymentStatus])
+  @@map("bills")
+}
+
+enum PaymentMode {
+  Cash
+  Card
+  UPI
+  MemberAccount
+}
+
+enum BillStatus {
   Active
   Cancelled
 }

@@ -1,29 +1,36 @@
 import { prisma } from '../lib/prisma.js';
 import { ApiError } from '../utils/ApiError.js';
 import { toPrismaPage, buildMeta } from '../utils/pagination.js';
-import { INVOICE_SERIES, KITCHENS } from '../constants/kotOptions.js';
+import { KITCHENS } from '../constants/kotOptions.js';
 import { rankBySearch } from '../utils/searchRank.js';
 import { MEMBER_SEARCH_RANK } from './member.service.js';
 
 /** Round to 3 decimals (the columns are Decimal(14, 3)). */
-const round3 = (n) => Math.round(n * 1000) / 1000;
-const num = (v) => (v === null || v === undefined ? 0 : Number(v));
+export const round3 = (n) => Math.round(n * 1000) / 1000;
+export const num = (v) => (v === null || v === undefined ? 0 : Number(v));
 
-const memberSelect = { memberId: true, prefix: true, firstName: true, lastName: true, memberType: true, mobile: true };
-const waiterSelect = { waiterNo: true, name: true };
+export const memberSelect = { memberId: true, prefix: true, firstName: true, lastName: true, memberType: true, mobile: true };
+export const waiterSelect = { waiterNo: true, name: true };
+// The bill a KOT is on, shown in the list and details.
+const billSelect = { id: true, billNo: true, invS: true, invNo: true, status: true };
 
 const listInclude = {
   member: { select: memberSelect },
   waiter: { select: waiterSelect },
+  bill: { select: billSelect },
   items: { select: { amount: true, discount: true, taxAmt: true, status: true } },
 };
 
-const detailInclude = {
+export const detailInclude = {
   member: { select: memberSelect },
   waiter: { select: waiterSelect },
+  bill: { select: billSelect },
   // Kitchen (the item's category), shop and UOM, shown on each cart line.
   items: { orderBy: { id: 'asc' }, include: { item: { select: { category: true, shop: true, uom: true } } } },
 };
+
+const billedError = (bill) =>
+  new ApiError(409, `This KOT is on bill ${bill.billNo}. Cancel that bill first to change it.`, { code: 'KOT_BILLED' });
 
 const invalid = (field, message) => new ApiError(422, message, { code: 'VALIDATION_ERROR', errors: [{ field, message }] });
 
@@ -31,7 +38,7 @@ const invalid = (field, message) => new ApiError(422, message, { code: 'VALIDATI
  * Totals from the item lines (cancelled lines don't count):
  *   subTotal = sum(amount - line discount); total = subTotal - KOT discount + tax.
  */
-const withTotals = (kot) => {
+export const withTotals = (kot) => {
   const active = kot.items.filter((i) => i.status !== 'Cancelled');
   const subTotal = round3(active.reduce((s, i) => s + num(i.amount) - num(i.discount), 0));
   const total = round3(subTotal - num(kot.discount) + num(kot.taxAmt));
@@ -44,8 +51,8 @@ const toListRow = (kot) => {
   return rest;
 };
 
-const dayStart = (d) => new Date(`${d}T00:00:00`);
-const dayEnd = (d) => new Date(`${d}T23:59:59.999`);
+export const dayStart = (d) => new Date(`${d}T00:00:00`);
+export const dayEnd = (d) => new Date(`${d}T23:59:59.999`);
 
 const buildWhere = ({ search, status, paymentStatus, waiterNo, kitchen, dateFrom, dateTo }) => {
   const where = {
@@ -64,7 +71,7 @@ const buildWhere = ({ search, status, paymentStatus, waiterNo, kitchen, dateFrom
       { tableNo: text },
       { memberId: text },
       { waiterNo: text },
-      { invNo: text },
+      { bill: { invNo: text } },
       { member: { firstName: text } },
       { member: { lastName: text } },
       { waiter: { name: text } },
@@ -134,19 +141,11 @@ async function checkLinks(db, { waiterNo, memberId }) {
 /** Next KOT No: one after the highest. */
 const nextKotNo = async (tx) => ((await tx.kot.aggregate({ _max: { kotNo: true } }))._max.kotNo ?? 0) + 1;
 
-/** Next invoice No in a series: one after the highest numeric one ("CS" 41 -> "42"). */
-const nextInvNo = async (tx, invS) => {
-  const [row] = await tx.$queryRaw`
-    SELECT COALESCE(MAX(CAST("inv_no" AS BIGINT)), 0) AS max
-    FROM "kot" WHERE "inv_s" = ${invS} AND "inv_no" ~ '^[0-9]{1,18}$'`;
-  return String(Number(row.max) + 1);
-};
-
 /**
- * Two KOTs saved at the same moment can pick the same KOT / invoice No; the unique index rejects
+ * Two KOTs saved at the same moment can pick the same KOT No; the unique index rejects
  * the second (P2002), and it simply tries again with fresh numbers.
  */
-const withRetry = async (fn, attempts = 3) => {
+export const withRetry = async (fn, attempts = 3) => {
   for (let attempt = 1; ; attempt += 1) {
     try {
       return await fn();
@@ -174,8 +173,8 @@ export const kotService = {
   },
 
   /**
-   * The server sets KOT No (next after the highest), invoice No (next in the chosen series) and
-   * both date/times (now). Retried if another KOT took the same number at the same moment.
+   * The server sets KOT No (next after the highest) and its date/time (now). Retried if another
+   * KOT took the same number at the same moment. The invoice No is given later, on the bill.
    */
   async create({ items, ...data }) {
     const member = await checkLinks(prisma, data);
@@ -189,8 +188,6 @@ export const kotService = {
             ...data,
             kotNo: await nextKotNo(tx),
             kotDateTime: now,
-            invNo: await nextInvNo(tx, data.invS),
-            invDateTime: now,
             memType: data.memType ?? member?.memberType ?? null,
             discount: data.discount ?? 0,
             taxAmt: lineTax(lines),
@@ -204,19 +201,20 @@ export const kotService = {
   },
 
   /**
-   * Sending items replaces all lines of the KOT. KOT No and date/time never change. Moving the
-   * KOT to another invoice series gives it the next invoice No in that series, dated now.
+   * Sending items replaces all lines of the KOT. KOT No and date/time never change.
+   * A billed KOT can't be changed: cancel its bill first (that puts the KOT back to Open).
    */
   async update(id, { items, ...data }) {
     const existing = await prisma.kot.findUnique({
       where: { id },
       select: {
         memberId: true,
-        invS: true,
+        bill: { select: { billNo: true } },
         items: { orderBy: { id: 'asc' }, select: { icode: true, itemName: true, rate: true, discount: true, taxPer: true } },
       },
     });
     if (!existing) throw ApiError.notFound('KOT not found');
+    if (existing.bill) throw billedError(existing.bill);
 
     const member = await checkLinks(prisma, data);
     // A new member and no memType sent: take the new member's type.
@@ -224,7 +222,6 @@ export const kotService = {
       data.memType = member?.memberType ?? null;
     }
     if (data.discount === null) data.discount = 0;
-    const newSeries = data.invS !== undefined && data.invS !== existing.invS;
 
     const lines = items ? await buildLines(prisma, items, existing.items) : null;
 
@@ -235,7 +232,6 @@ export const kotService = {
           where: { id },
           data: {
             ...data,
-            ...(newSeries && { invNo: await nextInvNo(tx, data.invS), invDateTime: new Date() }),
             ...(lines && { taxAmt: lineTax(lines), items: { create: lines } }),
           },
           include: detailInclude,
@@ -254,14 +250,17 @@ export const kotService = {
     return withTotals(kot);
   },
 
-  // Its lines go with it (ON DELETE CASCADE).
+  // Its lines go with it (ON DELETE CASCADE). A billed KOT stays: cancel the bill first.
   async remove(id) {
+    const kot = await prisma.kot.findUnique({ where: { id }, select: { bill: { select: { billNo: true } } } });
+    if (!kot) throw ApiError.notFound('KOT not found');
+    if (kot.bill) throw billedError(kot.bill);
     await prisma.kot.delete({ where: { id } });
   },
 
   /**
-   * For the form and filters: active waiters, the fixed kitchens and invoice series
-   * (constants/kotOptions.js), and tables already used.
+   * For the form and filters: active waiters, the fixed kitchens (constants/kotOptions.js) and
+   * tables already used.
    */
   async options() {
     const [waiters, tables] = await prisma.$transaction([
@@ -273,7 +272,6 @@ export const kotService = {
     return {
       waiters: waiters.sort((a, b) => natural(a.waiterNo, b.waiterNo)),
       kitchens: [...KITCHENS],
-      invoiceSeries: [...INVOICE_SERIES],
       tables: tables.map((t) => t.tableNo).sort(natural),
     };
   },
