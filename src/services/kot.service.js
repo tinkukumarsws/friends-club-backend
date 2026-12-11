@@ -2,6 +2,8 @@ import { prisma } from '../lib/prisma.js';
 import { ApiError } from '../utils/ApiError.js';
 import { toPrismaPage, buildMeta } from '../utils/pagination.js';
 import { INVOICE_SERIES, KITCHENS } from '../constants/kotOptions.js';
+import { rankBySearch } from '../utils/searchRank.js';
+import { MEMBER_SEARCH_RANK } from './member.service.js';
 
 /** Round to 3 decimals (the columns are Decimal(14, 3)). */
 const round3 = (n) => Math.round(n * 1000) / 1000;
@@ -19,7 +21,8 @@ const listInclude = {
 const detailInclude = {
   member: { select: memberSelect },
   waiter: { select: waiterSelect },
-  items: { orderBy: { id: 'asc' } },
+  // Kitchen (the item's category), shop and UOM, shown on each cart line.
+  items: { orderBy: { id: 'asc' }, include: { item: { select: { category: true, shop: true, uom: true } } } },
 };
 
 const invalid = (field, message) => new ApiError(422, message, { code: 'VALIDATION_ERROR', errors: [{ field, message }] });
@@ -71,30 +74,35 @@ const buildWhere = ({ search, status, paymentStatus, waiterNo, kitchen, dateFrom
 };
 
 /**
- * Item lines -> rows for kot_items. Name, rate and tax % come from the item master unless sent,
- * and are stored on the line so later item changes don't alter old KOTs.
+ * Item lines -> rows for kot_items. Rate, discount and tax % can't be typed: they come from the
+ * item master, and are stored on the line so later item changes don't alter old KOTs.
+ * @param {Array} saved  the KOT's current lines (editing): an item already on it keeps its saved
+ *   name, rate, discount and tax %, so re-saving an old KOT doesn't reprice it.
  */
-async function buildLines(db, items) {
+async function buildLines(db, items, saved = []) {
   const codes = [...new Set(items.map((i) => i.icode))];
   const found = await db.item.findMany({
     where: { icode: { in: codes } },
     select: { icode: true, name: true, rate: true, tax: true },
   });
   const byCode = new Map(found.map((i) => [i.icode, i]));
+  const savedByCode = new Map();
+  for (const l of saved) if (!savedByCode.has(l.icode)) savedByCode.set(l.icode, l);
 
   return items.map((line, index) => {
     const item = byCode.get(line.icode);
     if (!item) throw invalid(`items.${index}.icode`, `Item ${line.icode} (line ${index + 1}) doesn't exist`);
+    const old = savedByCode.get(line.icode);
 
-    const rate = line.rate ?? num(item.rate);
+    const rate = old ? num(old.rate) : num(item.rate);
     const amount = round3(line.qty * rate);
-    const discount = line.discount ?? 0;
-    if (discount > amount) throw invalid(`items.${index}.discount`, `Discount on line ${index + 1} is more than its amount`);
-    const taxPer = line.taxPer ?? num(item.tax);
+    // A saved discount stays, capped at the amount if the qty went down.
+    const discount = old ? Math.min(num(old.discount), amount) : 0;
+    const taxPer = old ? num(old.taxPer) : num(item.tax);
 
     return {
       icode: item.icode,
-      itemName: item.name,
+      itemName: old?.itemName ?? item.name,
       qty: line.qty,
       rate,
       amount,
@@ -200,7 +208,14 @@ export const kotService = {
    * KOT to another invoice series gives it the next invoice No in that series, dated now.
    */
   async update(id, { items, ...data }) {
-    const existing = await prisma.kot.findUnique({ where: { id }, select: { memberId: true, invS: true } });
+    const existing = await prisma.kot.findUnique({
+      where: { id },
+      select: {
+        memberId: true,
+        invS: true,
+        items: { orderBy: { id: 'asc' }, select: { icode: true, itemName: true, rate: true, discount: true, taxPer: true } },
+      },
+    });
     if (!existing) throw ApiError.notFound('KOT not found');
 
     const member = await checkLinks(prisma, data);
@@ -211,7 +226,7 @@ export const kotService = {
     if (data.discount === null) data.discount = 0;
     const newSeries = data.invS !== undefined && data.invS !== existing.invS;
 
-    const lines = items ? await buildLines(prisma, items) : null;
+    const lines = items ? await buildLines(prisma, items, existing.items) : null;
 
     return withRetry(async () => {
       const kot = await prisma.$transaction(async (tx) => {
@@ -263,18 +278,20 @@ export const kotService = {
     };
   },
 
-  /** Member picker: active members matching id, name or mobile (first 20). */
-  lookupMembers({ search }) {
+  /** Member picker: active members matching id, name or mobile, best match first (top 20). */
+  async lookupMembers({ search }) {
     const text = search && { contains: search, mode: 'insensitive' };
-    return prisma.member.findMany({
+    const matches = await prisma.member.findMany({
       where: {
         status: 'Active',
         ...(search && { OR: [{ memberId: text }, { firstName: text }, { lastName: text }, { mobile: text }] }),
       },
       select: memberSelect,
       orderBy: { memberId: 'asc' },
-      take: 20,
+      // Without a search the first 20 are enough; with one, rank a wider set so the best match is in it.
+      take: search ? 500 : 20,
     });
+    return rankBySearch(matches, search, MEMBER_SEARCH_RANK).slice(0, 20);
   },
 
   /** Item picker: active items matching code or name (first 20), leaving out `exclude` (already in the cart). */
@@ -285,7 +302,7 @@ export const kotService = {
     ];
     return prisma.item.findMany({
       where: { status: 'Active', ...(exclude.length && { icode: { notIn: exclude } }), ...(or && { OR: or }) },
-      select: { icode: true, name: true, rate: true, tax: true, uom: true, shop: true },
+      select: { icode: true, name: true, rate: true, tax: true, uom: true, shop: true, category: true },
       orderBy: { name: 'asc' },
       take: 20,
     });

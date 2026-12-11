@@ -6,6 +6,7 @@ import { nextMemberId } from '../utils/memberId.js';
 import { TOGGLE_SECTIONS, createMemberSchema } from '../validations/member.validation.js';
 import { toApiError } from '../middlewares/errorHandler.js';
 import { logger } from '../utils/logger.js';
+import { rankBySearch } from '../utils/searchRank.js';
 
 const buildWhere = ({ search, memberType, status }) => ({
   ...(memberType && { memberType }),
@@ -38,9 +39,34 @@ const isMemberIdConflict = (error) =>
 
 const fullName = ({ firstName, lastName }) => [firstName, lastName].filter(Boolean).join(' ');
 
+/** Search results: exact member ID first, then IDs starting with it, exact mobile / PAN / Aadhaar, names starting with it. */
+export const MEMBER_SEARCH_RANK = [
+  ['memberId', 'exact'],
+  ['memberId', 'prefix'],
+  ['mobile', 'exact'],
+  ['panNo', 'exact'],
+  ['aadhaarNo', 'exact'],
+  ['firstName', 'prefix'],
+  ['lastName', 'prefix'],
+];
+const rankFields = { id: true, memberId: true, mobile: true, panNo: true, aadhaarNo: true, firstName: true, lastName: true };
+
 export const memberService = {
   async list(query) {
     const where = buildWhere(query);
+
+    // Searching: best matches first (e.g. member ID "105" above "1050" and names containing 105).
+    // Rank every match on a few light columns, then load the full rows for the requested page.
+    if (query.search) {
+      const matches = await prisma.member.findMany({ where, select: rankFields, orderBy: { [query.sortBy]: query.sortOrder } });
+      const ranked = rankBySearch(matches, query.search, MEMBER_SEARCH_RANK);
+      const { skip, take } = toPrismaPage(query);
+      const pageIds = ranked.slice(skip, skip + take).map((m) => m.id);
+      const rows = await prisma.member.findMany({ where: { id: { in: pageIds } }, include: listInclude });
+      const byId = new Map(rows.map((r) => [r.id, r]));
+      return { items: pageIds.map((id) => byId.get(id)).filter(Boolean), meta: buildMeta(query, matches.length) };
+    }
+
     const [items, total] = await prisma.$transaction([
       prisma.member.findMany({
         where,

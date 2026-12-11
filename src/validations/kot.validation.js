@@ -35,10 +35,7 @@ const kotItemFields = z
   .object({
     icode: z.coerce.number({ error: 'Item is required' }).int('Item is required').positive('Item is required'),
     qty: amount('Quantity').refine((n) => n > 0, 'Quantity must be more than 0'),
-    // Left out -> the item's current rate / tax.
-    rate: optionalAmount('Rate'),
-    discount: optionalAmount('Item discount'),
-    taxPer: optionalAmount('Tax %'),
+    // Rate, discount and tax % aren't accepted: the server takes them from the item (see buildLines).
     remarks: optionalText(200, 'Remarks'),
     status: enumOf(KotItemStatus, 'Item status').optional(),
   })
@@ -59,13 +56,14 @@ const kotFields = {
   ),
   memberId: optionalText(30, 'Member ID'),
   tableNo: optionalText(20, 'Table No'),
-  peopleOnTable: z.preprocess(
+  cover: z.preprocess(
     emptyToNull,
-    z.coerce.number({ error: 'People on table must be a number' }).int('People on table must be a whole number').min(0).max(999).nullable().optional(),
+    z.coerce.number({ error: 'Cover must be a number' }).int('Cover must be a whole number').min(0).max(999).nullable().optional(),
   ),
   invS: requiredChoice(INVOICE_SERIES, 'Invoice series'),
   discount: optionalAmount('Discount'),
-  kitchen: requiredChoice(KITCHENS, 'Kitchen'),
+  // No longer asked for in the form; still accepted if sent.
+  kitchen: z.preprocess((v) => normalizeCode(emptyToNull(v)), z.enum(KITCHENS, { error: `Kitchen must be one of: ${KITCHENS.join(', ')}` }).nullable().optional()),
   // Left out -> the member's type.
   memType: optionalText(30, 'Member type'),
   status: enumOf(KotStatus, 'Status').optional(),

@@ -12,7 +12,8 @@ const buildWhere = ({ search, shop, category, status }) => ({
   ...(search && {
     OR: [
       { name: { contains: search, mode: 'insensitive' } },
-      { hsn: { contains: search } },
+      { subcat: { contains: search, mode: 'insensitive' } },
+      { cuisine: { contains: search, mode: 'insensitive' } },
       // A number typed in search also matches the item code exactly.
       ...(/^\d+$/.test(search) && Number(search) <= 2147483647 ? [{ icode: Number(search) }] : []),
     ],
@@ -20,7 +21,16 @@ const buildWhere = ({ search, shop, category, status }) => ({
 });
 
 /** Columns offered as dropdowns, with the values already in use. */
-const OPTION_FIELDS = { shops: 'shop', uoms: 'uom', taxTypes: 'taxType', categories: 'category' };
+const OPTION_FIELDS = {
+  shops: 'shop',
+  uoms: 'uom',
+  taxTypes: 'taxType',
+  categories: 'category',
+  gtypes: 'gtype',
+  subcats: 'subcat',
+  cuisines: 'cuisine',
+  menus: 'menu',
+};
 
 export const itemService = {
   async list(query) {
@@ -52,7 +62,7 @@ export const itemService = {
     await prisma.item.delete({ where: { id } });
   },
 
-  /** { shops: ['BBON', 'CRKY', ...], uoms: [...], taxTypes: [...], categories: [...] } */
+  /** { shops: ['BBON', 'CRKY', ...], uoms, taxTypes, categories, gtypes, subcats, cuisines, menus } */
   async options() {
     const entries = await Promise.all(
       Object.entries(OPTION_FIELDS).map(async ([key, field]) => {

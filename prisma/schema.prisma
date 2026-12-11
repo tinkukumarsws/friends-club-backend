@@ -201,38 +201,32 @@ model MemberDependent {
 /// shop, uom, taxType and category are free text so new values can be added; the app offers the
 /// values already in use as a dropdown.
 model Item {
-  id       Int        @id @default(autoincrement())
+  id          Int        @id @default(autoincrement())
   /// Item code (ICODE), unique. Import updates the item with the same code.
-  icode    Int        @unique
-  name     String
-  rate     Decimal?   @db.Decimal(14, 3)
-  shop     String?
-  disc     Decimal?   @db.Decimal(14, 3)
-  uom      String?
-  tax      Decimal?   @db.Decimal(14, 3)
-  taxType  String?
-  cogo     Decimal?   @db.Decimal(14, 3)
-  cogi     Decimal?   @db.Decimal(14, 3)
-  serEx    Decimal?   @db.Decimal(14, 3)
-  packing  Decimal?   @db.Decimal(14, 3)
-  category String?
-  discfb   Decimal?   @db.Decimal(14, 3)
-  cess     Decimal?   @db.Decimal(14, 3)
-  /// HSN code, kept as text so leading zeros survive.
-  hsn      String?
-  stat     Int?
-  curQty   Decimal?   @db.Decimal(14, 3)
-  minQty   Decimal?   @db.Decimal(14, 3)
-  reQty    Decimal?   @db.Decimal(14, 3)
-  maxQty   Decimal?   @db.Decimal(14, 3)
-  mrp      Decimal?   @db.Decimal(14, 3)
-  packSize Decimal?   @db.Decimal(14, 3)
-  rateUom  String?
-  recConv  Decimal?   @db.Decimal(14, 3)
-  convRate Decimal?   @db.Decimal(14, 3)
+  icode       Int        @unique
+  name        String
+  rate        Decimal?   @db.Decimal(14, 3)
+  shop        String?
+  disc        Decimal?   @db.Decimal(14, 3)
+  uom         String?
+  tax         Decimal?   @db.Decimal(14, 3)
+  taxType     String?
+  cogo        Decimal?   @db.Decimal(14, 3)
+  cogi        Decimal?   @db.Decimal(14, 3)
+  serEx       Decimal?   @db.Decimal(14, 3)
+  packing     Decimal?   @db.Decimal(14, 3)
+  /// CAT in the sheet.
+  category    String?
+  cess        Decimal?   @db.Decimal(14, 3)
+  gtype       String?
+  subcat      String?
+  /// "cusine" in the sheet.
+  cuisine     String?
+  menu        String?
+  ingredients String?
   /// Inactive items stay on record but are no longer in use.
-  status   ItemStatus @default(Active)
-  kotItems KotItem[]
+  status      ItemStatus @default(Active)
+  kotItems    KotItem[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -293,7 +287,8 @@ model Kot {
   memberId      String?       @map("member_id")
   member        Member?       @relation(fields: [memberId], references: [memberId], onUpdate: Cascade, onDelete: Restrict)
   tableNo       String?       @map("table_no")
-  peopleOnTable Int?          @map("people_on_table")
+  /// Covers: number of people served at the table.
+  cover         Int?          @map("cover")
   /// Invoice series, number and date/time, filled when the KOT is billed.
   invS          String?       @map("inv_s")
   invNo         String?       @map("inv_no")
@@ -313,10 +308,10 @@ model Kot {
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
+  @@unique([invS, invNo])
   @@index([kotDateTime])
   @@index([waiterNo])
   @@index([memberId])
-  @@unique([invS, invNo])
   @@index([invNo])
   @@index([status])
   @@index([paymentStatus])

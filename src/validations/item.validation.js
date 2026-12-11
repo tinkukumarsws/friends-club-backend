@@ -36,21 +36,15 @@ export const ITEM_FIELDS = {
   serEx: 'SerEx',
   packing: 'Packing',
   category: 'Category',
-  discfb: 'DISCFB',
   cess: 'Cess',
-  hsn: 'HSN',
-  stat: 'Stat',
-  curQty: 'Current qty',
-  minQty: 'Min qty',
-  reQty: 'Reorder qty',
-  maxQty: 'Max qty',
-  mrp: 'MRP',
-  packSize: 'Pack size',
-  rateUom: 'Rate UOM',
-  recConv: 'Rec conv',
-  convRate: 'Conv rate',
+  gtype: 'Group type',
+  subcat: 'Sub category',
+  cuisine: 'Cuisine',
+  menu: 'Menu',
+  ingredients: 'Ingredients',
 };
-const TEXT_FIELDS = new Set(['shop', 'uom', 'taxType', 'category', 'hsn', 'rateUom']);
+const TEXT_FIELDS = new Set(['shop', 'uom', 'taxType', 'category', 'gtype', 'subcat', 'cuisine', 'menu', 'ingredients']);
+const TEXT_MAX = { category: 80, subcat: 80, menu: 80, ingredients: 1000 };
 
 const itemFields = {
   icode: z.coerce
@@ -60,8 +54,7 @@ const itemFields = {
   name: z.string({ error: 'Name is required' }).trim().min(1, 'Name is required').max(120, 'Name must be at most 120 characters'),
   ...Object.fromEntries(
     Object.entries(ITEM_FIELDS).map(([field, label]) => {
-      if (TEXT_FIELDS.has(field)) return [field, text(label, field === 'category' ? 80 : 50)];
-      if (field === 'stat') return [field, num(label).pipe(z.number().int('Stat must be a whole number').nullable().optional())];
+      if (TEXT_FIELDS.has(field)) return [field, text(label, TEXT_MAX[field] ?? 50)];
       return [field, num(label)];
     }),
   ),
