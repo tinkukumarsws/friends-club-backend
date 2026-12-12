@@ -291,6 +291,9 @@ model Kot {
   tableNo       String?       @map("table_no")
   /// Covers: number of people served at the table.
   cover         Int?          @map("cover")
+  /// Invoice series picked when the order is taken (constants/kotOptions.js); the bill made from
+  /// it starts with this series. The invoice No itself is given on the bill.
+  invS          String?       @map("inv_s")
   /// The bill this KOT is on (null = not billed yet). Invoice No lives on the bill.
   billId        Int?          @map("bill_id")
   bill          Bill?         @relation(fields: [billId], references: [id], onDelete: SetNull)
@@ -315,6 +318,8 @@ model Kot {
   @@index([billId])
   @@index([status])
   @@index([paymentStatus])
+  /// Open KOTs of a table: which waiter has it (kot.service.js checkTableWaiter).
+  @@index([tableNo, status])
   @@map("kot")
 }
 

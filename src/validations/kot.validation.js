@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { KotStatus, PaymentStatus, KotItemStatus } from '../generated/prisma/client.ts';
 import { idParamSchema, listQuerySchema } from './common.validation.js';
-import { KITCHENS, normalizeCode } from '../constants/kotOptions.js';
+import { INVOICE_SERIES, KITCHENS, normalizeCode } from '../constants/kotOptions.js';
 
 export const enumOf = (values, label) => z.enum(values, { error: `${label} must be one of: ${Object.values(values).join(', ')}` });
 
@@ -43,9 +43,10 @@ const kotItemFields = z
 
 /**
  * KOT No / date-time are not accepted: the server sets them when the KOT is created (see
- * kot.service.js). The invoice series / No are on the bill (bill.validation.js).
+ * kot.service.js). The invoice series is picked here; the invoice No is given on the bill.
  */
 const kotFields = {
+  invS: requiredChoice(INVOICE_SERIES, 'Invoice series'),
   waiterNo: z.preprocess(
     emptyToNull,
     z
