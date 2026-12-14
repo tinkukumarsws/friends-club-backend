@@ -47,19 +47,22 @@ const kotItemFields = z
  */
 const kotFields = {
   invS: requiredChoice(INVOICE_SERIES, 'Invoice series'),
-  waiterNo: z.preprocess(
+  // Waiter, table and cover are required unless the series is HD (see requireUnlessHd).
+  waiterNo: optionalText(20, 'Waiter No'),
+  memberId: z.preprocess(
     emptyToNull,
-    z
-      .string({ error: 'Waiter is required' })
-      .trim()
-      .min(1, 'Waiter is required')
-      .max(20, 'Waiter No must be at most 20 characters'),
+    z.string({ error: 'Member is required' }).trim().min(1, 'Member is required').max(30, 'Member ID must be at most 30 characters'),
   ),
-  memberId: optionalText(30, 'Member ID'),
   tableNo: optionalText(20, 'Table No'),
   cover: z.preprocess(
     emptyToNull,
-    z.coerce.number({ error: 'Cover must be a number' }).int('Cover must be a whole number').min(0).max(999).nullable().optional(),
+    z.coerce
+      .number({ error: 'Cover must be a number' })
+      .int('Cover must be a whole number')
+      .min(1, 'Cover must be at least 1')
+      .max(999, 'Cover must be at most 999')
+      .nullable()
+      .optional(),
   ),
   discount: optionalAmount('Discount'),
   // No longer asked for in the form; still accepted if sent.
@@ -71,7 +74,24 @@ const kotFields = {
   items: z.array(kotItemFields).min(1, 'Add at least one item').max(200, 'At most 200 items per KOT'),
 };
 
-export const createKotSchema = { body: z.object(kotFields).strict() };
+/**
+ * Invoice series HD (home delivery) needs only the member; any other series also needs the
+ * waiter, table and cover. On an update this is checked when the series is sent.
+ */
+const HD_SERIES = 'HD';
+const HD_OPTIONAL = [
+  ['waiterNo', 'Waiter is required'],
+  ['tableNo', 'Table No is required'],
+  ['cover', 'Cover is required'],
+];
+const requireUnlessHd = (body, ctx) => {
+  if (!body.invS || body.invS === HD_SERIES) return;
+  for (const [field, message] of HD_OPTIONAL) {
+    if (body[field] === null || body[field] === undefined) ctx.addIssue({ code: 'custom', path: [field], message });
+  }
+};
+
+export const createKotSchema = { body: z.object(kotFields).strict().superRefine(requireUnlessHd) };
 
 export const updateKotSchema = {
   params: idParamSchema,
@@ -79,7 +99,8 @@ export const updateKotSchema = {
     .object(kotFields)
     .partial()
     .strict()
-    .refine((b) => Object.keys(b).length > 0, { message: 'Send at least one field to update' }),
+    .refine((b) => Object.keys(b).length > 0, { message: 'Send at least one field to update' })
+    .superRefine(requireUnlessHd),
 };
 
 export const listKotsSchema = {

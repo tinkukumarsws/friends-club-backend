@@ -326,9 +326,9 @@ model Kot {
 /// One item line of a KOT.
 model KotItem {
   id       Int           @id @default(autoincrement()) @map("koi_id")
-  /// FK to kot.kot_id; deleting a KOT deletes its lines.
-  kotId    Int           @map("kot_id")
-  kot      Kot           @relation(fields: [kotId], references: [id], onDelete: Cascade)
+  /// FK to kot.kot_no; deleting a KOT deletes its lines.
+  kotNo    Int           @map("kot_no")
+  kot      Kot           @relation(fields: [kotNo], references: [kotNo], onUpdate: Cascade, onDelete: Cascade)
   /// FK to items.icode.
   icode    Int           @map("icode")
   item     Item          @relation(fields: [icode], references: [icode], onUpdate: Cascade, onDelete: Restrict)
@@ -347,7 +347,7 @@ model KotItem {
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
-  @@index([kotId])
+  @@index([kotNo])
   @@index([icode])
   @@map("kot_items")
 }

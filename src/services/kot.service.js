@@ -239,6 +239,7 @@ export const kotService = {
     const existing = await prisma.kot.findUnique({
       where: { id },
       select: {
+        kotNo: true,
         memberId: true,
         tableNo: true,
         waiterNo: true,
@@ -271,7 +272,7 @@ export const kotService = {
           },
           id,
         );
-        if (lines) await tx.kotItem.deleteMany({ where: { kotId: id } });
+        if (lines) await tx.kotItem.deleteMany({ where: { kotNo: existing.kotNo } });
         return tx.kot.update({
           where: { id },
           data: {
