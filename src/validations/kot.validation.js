@@ -1,7 +1,10 @@
 import { z } from 'zod';
-import { KotStatus, PaymentStatus, KotItemStatus } from '../generated/prisma/client.ts';
 import { idParamSchema, listQuerySchema } from './common.validation.js';
 import { INVOICE_SERIES, KITCHENS, normalizeCode } from '../constants/kotOptions.js';
+
+// kot_tran has no status column: Open / Billed come from the invoice No, and cancelling deletes rows.
+const KotStatus = { Open: 'Open', Billed: 'Billed', Cancelled: 'Cancelled' };
+const KotItemStatus = { Active: 'Active', Cancelled: 'Cancelled' };
 
 export const enumOf = (values, label) => z.enum(values, { error: `${label} must be one of: ${Object.values(values).join(', ')}` });
 
@@ -36,6 +39,7 @@ const kotItemFields = z
     icode: z.coerce.number({ error: 'Item is required' }).int('Item is required').positive('Item is required'),
     qty: amount('Quantity').refine((n) => n > 0, 'Quantity must be more than 0'),
     // Rate, discount and tax % aren't accepted: the server takes them from the item (see buildLines).
+    // Remarks are accepted but not stored (kot_tran has no column for them); a Cancelled line is removed.
     remarks: optionalText(200, 'Remarks'),
     status: enumOf(KotItemStatus, 'Item status').optional(),
   })
@@ -64,12 +68,13 @@ const kotFields = {
       .nullable()
       .optional(),
   ),
+  // No longer stored (kot_tran has only a line discount); still accepted from old clients.
   discount: optionalAmount('Discount'),
   // No longer asked for in the form; still accepted if sent.
   kitchen: z.preprocess((v) => normalizeCode(emptyToNull(v)), z.enum(KITCHENS, { error: `Kitchen must be one of: ${KITCHENS.join(', ')}` }).nullable().optional()),
   // Left out -> the member's type.
   memType: optionalText(30, 'Member type'),
-  // Billed and the payment status are set by the bill (bill.service.js), not here.
+  // Billed is set by the bill. Cancelled deletes the KOT's rows.
   status: z.enum([KotStatus.Open, KotStatus.Cancelled], { error: 'Status must be Open or Cancelled' }).optional(),
   items: z.array(kotItemFields).min(1, 'Add at least one item').max(200, 'At most 200 items per KOT'),
 };
@@ -106,7 +111,6 @@ export const updateKotSchema = {
 export const listKotsSchema = {
   query: listQuerySchema.extend({
     status: enumOf(KotStatus, 'Status').optional(),
-    paymentStatus: enumOf(PaymentStatus, 'Payment status').optional(),
     waiterNo: z.string().trim().max(20).optional(),
     kitchen: z.string().trim().max(50).optional(),
     // Calendar days, "YYYY-MM-DD", both inclusive.

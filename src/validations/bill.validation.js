@@ -1,21 +1,18 @@
 import { z } from 'zod';
-import { BillStatus, PaymentMode, PaymentStatus } from '../generated/prisma/client.ts';
 import { idParamSchema, listQuerySchema } from './common.validation.js';
 import { INVOICE_SERIES } from '../constants/kotOptions.js';
-import { enumOf, optionalAmount, optionalText, requiredChoice } from './kot.validation.js';
+import { PAYMENT_MODE_CODES } from '../constants/billOptions.js';
+import { optionalAmount, requiredChoice } from './kot.validation.js';
 
-/** Payment: Paid needs a mode; Unpaid may leave it out (e.g. charged to the member later). */
-const paymentFields = {
-  paymentMode: z.preprocess((v) => (v === '' ? null : v), enumOf(PaymentMode, 'Payment mode').nullable().optional()),
-  paymentStatus: z.enum([PaymentStatus.Unpaid, PaymentStatus.Paid], { error: 'Payment status must be Unpaid or Paid' }).optional(),
-};
-
-const needsModeWhenPaid = (b) => b.paymentStatus !== PaymentStatus.Paid || Boolean(b.paymentMode);
-const modeError = { message: 'Pick a payment mode for a paid bill', path: ['paymentMode'] };
+/** Payment code for transaction.CASH (CR = credit, CA = cash). */
+const paymentMode = z.preprocess(
+  (v) => (v === '' || v === null ? undefined : typeof v === 'string' ? v.trim().toUpperCase() : v),
+  z.enum(PAYMENT_MODE_CODES, { error: `Payment must be one of: ${PAYMENT_MODE_CODES.join(', ')}` }).optional(),
+);
 
 /**
- * One bill for the chosen KOTs. Bill No, invoice No and date/time are set by the server; the
- * member, table(s) and totals are taken from the KOTs (see bill.service.js).
+ * One bill for the chosen KOTs (kotIds are KOT Nos). Invoice No and date/time are set by the
+ * server; the member, table(s) and totals are taken from the KOTs (see bill.service.js).
  */
 export const createBillSchema = {
   body: z
@@ -27,27 +24,25 @@ export const createBillSchema = {
         .transform((ids) => [...new Set(ids)]),
       invS: requiredChoice(INVOICE_SERIES, 'Invoice series'),
       discount: optionalAmount('Discount'),
-      remarks: optionalText(200, 'Remarks'),
-      ...paymentFields,
+      paymentMode,
+      // Guest: Contri to Inc Sch at 5 % instead of 3 %.
+      guest: z.boolean().optional(),
     })
-    .strict()
-    .refine(needsModeWhenPaid, modeError),
+    .strict(),
 };
 
-/** After billing only the payment and remarks can change. */
+/** After billing only the payment can change. */
 export const updateBillSchema = {
   params: idParamSchema,
   body: z
-    .object({ ...paymentFields, remarks: optionalText(200, 'Remarks') })
+    .object({ paymentMode })
     .strict()
-    .refine((b) => Object.keys(b).length > 0, { message: 'Send at least one field to update' }),
+    .refine((b) => b.paymentMode, { message: 'Pick the payment' }),
 };
 
 export const listBillsSchema = {
   query: listQuerySchema.extend({
-    status: enumOf(BillStatus, 'Status').optional(),
-    paymentStatus: enumOf(PaymentStatus, 'Payment status').optional(),
-    paymentMode: enumOf(PaymentMode, 'Payment mode').optional(),
+    paymentMode,
     dateFrom: z.iso.date('Enter a valid from date').optional(),
     dateTo: z.iso.date('Enter a valid to date').optional(),
     sortBy: z.enum(['billNo', 'billDateTime', 'total']).default('billNo'),

@@ -1,9 +1,23 @@
+import { Prisma } from '../generated/prisma/client.ts';
 import { prisma } from '../lib/prisma.js';
 import { ApiError } from '../utils/ApiError.js';
-import { toPrismaPage, buildMeta } from '../utils/pagination.js';
+import { buildMeta } from '../utils/pagination.js';
 import { INVOICE_SERIES, KITCHENS } from '../constants/kotOptions.js';
 import { rankBySearch } from '../utils/searchRank.js';
 import { MEMBER_SEARCH_RANK } from './member.service.js';
+
+/**
+ * KOTs live in kot_tran: one row per item, all rows of a KOT share its KOTNO and the order's
+ * details (table, waiter, member, series...). A KOT has no row of its own, so the API builds one
+ * from its rows (see toKot) and uses the KOT No as its id.
+ *
+ * Column meanings follow the old system:
+ *   pcode = member code (members.member_id), waiter = waiters.waiter_no, tables = tableno,
+ *   kitchen = the item's category, disc = line discount (amount), taxamt = the item's tax %,
+ *   invno empty (null, '' or '0') = not billed yet; the bill sets invs / invno / invdt.
+ *   kotdt / invdt are date-time: there's no separate time column.
+ * kot_tran has no status column: cancelling a KOT (or a line) deletes its rows.
+ */
 
 /** Round to 3 decimals (the columns are Decimal(14, 3)). */
 export const round3 = (n) => Math.round(n * 1000) / 1000;
@@ -11,121 +25,176 @@ export const num = (v) => (v === null || v === undefined ? 0 : Number(v));
 
 export const memberSelect = { memberId: true, prefix: true, firstName: true, lastName: true, memberType: true, mobile: true };
 export const waiterSelect = { waiterNo: true, name: true };
-// The bill a KOT is on, shown in the list and details.
-const billSelect = { id: true, billNo: true, invS: true, invNo: true, status: true };
-
-const listInclude = {
-  member: { select: memberSelect },
-  waiter: { select: waiterSelect },
-  bill: { select: billSelect },
-  items: { select: { amount: true, discount: true, taxAmt: true, status: true } },
-};
-
-export const detailInclude = {
-  member: { select: memberSelect },
-  waiter: { select: waiterSelect },
-  bill: { select: billSelect },
-  // Kitchen (the item's category), shop and UOM, shown on each cart line.
-  items: { orderBy: { id: 'asc' }, include: { item: { select: { category: true, shop: true, uom: true, taxType: true } } } },
-};
-
-const billedError = (bill) =>
-  new ApiError(409, `This KOT is on bill ${bill.billNo}. Cancel that bill first to change it.`, { code: 'KOT_BILLED' });
-
-const invalid = (field, message) => new ApiError(422, message, { code: 'VALIDATION_ERROR', errors: [{ field, message }] });
-
-/**
- * Totals from the item lines (cancelled lines don't count):
- *   subTotal = sum(amount - line discount); total = subTotal - KOT discount + tax.
- */
-export const withTotals = (kot) => {
-  const active = kot.items.filter((i) => i.status !== 'Cancelled');
-  const subTotal = round3(active.reduce((s, i) => s + num(i.amount) - num(i.discount), 0));
-  const total = round3(subTotal - num(kot.discount) + num(kot.taxAmt));
-  return { ...kot, itemCount: active.length, subTotal, total };
-};
-
-// List rows only need the totals, not every line.
-const toListRow = (kot) => {
-  const { items: _items, ...rest } = withTotals(kot);
-  return rest;
-};
+const itemSelect = { icode: true, name: true, category: true, shop: true, uom: true, taxType: true };
 
 export const dayStart = (d) => new Date(`${d}T00:00:00`);
 export const dayEnd = (d) => new Date(`${d}T23:59:59.999`);
 
-const buildWhere = ({ search, status, paymentStatus, waiterNo, kitchen, dateFrom, dateTo }) => {
-  const where = {
-    ...(status && { status }),
-    ...(paymentStatus && { paymentStatus }),
-    ...(waiterNo && { waiterNo }),
-    ...(kitchen && { kitchen }),
+const invalid = (field, message) => new ApiError(422, message, { code: 'VALIDATION_ERROR', errors: [{ field, message }] });
+
+/** Not billed yet: no invoice No on the row. */
+const isBilled = (row) => Boolean(row.invno && row.invno.trim() !== '' && row.invno.trim() !== '0');
+const UNBILLED = { OR: [{ invno: null }, { invno: { in: ['', '0'] } }] };
+const UNBILLED_SQL = Prisma.sql`(k.invno IS NULL OR k.invno IN ('', '0'))`;
+
+
+/* ------------------------------ rows -> KOT ------------------------------ */
+
+/** Members, waiters and items the rows point at, looked up once. */
+async function lookups(rows) {
+  const pcodes = [...new Set(rows.map((r) => r.pcode).filter(Boolean))];
+  const waiterNos = [...new Set(rows.map((r) => r.waiter).filter(Boolean))];
+  const icodes = [...new Set(rows.map((r) => r.icode).filter((c) => c !== null))];
+  const [members, waiters, items] = await Promise.all([
+    pcodes.length ? prisma.member.findMany({ where: { memberId: { in: pcodes } }, select: memberSelect }) : [],
+    waiterNos.length ? prisma.waiter.findMany({ where: { waiterNo: { in: waiterNos } }, select: waiterSelect }) : [],
+    icodes.length ? prisma.item.findMany({ where: { icode: { in: icodes } }, select: itemSelect }) : [],
+  ]);
+  return {
+    members: new Map(members.map((m) => [m.memberId, m])),
+    waiters: new Map(waiters.map((w) => [w.waiterNo, w])),
+    items: new Map(items.map((i) => [i.icode, i])),
   };
-  if (dateFrom || dateTo) {
-    where.kotDateTime = { ...(dateFrom && { gte: dayStart(dateFrom) }), ...(dateTo && { lte: dayEnd(dateTo) }) };
-  }
-  if (search) {
-    const text = { contains: search, mode: 'insensitive' };
-    where.OR = [
-      ...(/^\d{1,9}$/.test(search) ? [{ kotNo: Number(search) }] : []),
-      { tableNo: text },
-      { memberId: text },
-      { waiterNo: text },
-      { bill: { invNo: text } },
-      { member: { firstName: text } },
-      { member: { lastName: text } },
-      { waiter: { name: text } },
-    ];
-  }
-  return where;
+}
+
+/** One kot_tran row -> a KOT line as the API gives it. */
+const toLine = (row, items) => {
+  const item = items.get(row.icode) ?? null;
+  const amount = num(row.amt);
+  const discount = num(row.disc);
+  const taxPer = num(row.taxamt);
+  return {
+    id: row.id,
+    icode: row.icode,
+    itemName: item?.name ?? `Item ${row.icode}`,
+    qty: num(row.qty),
+    rate: num(row.rate),
+    amount,
+    discount,
+    taxPer,
+    taxAmt: round3(((amount - discount) * taxPer) / 100),
+    kitchen: row.kitchen,
+    remarks: null,
+    status: 'Active',
+    item: item && { category: item.category, shop: item.shop, uom: item.uom, taxType: item.taxType },
+  };
 };
 
 /**
- * Item lines -> rows for kot_items. Rate, discount and tax % can't be typed: they come from the
- * item master (discount = the item's disc % of the line amount), and are stored on the line so later item changes don't alter old KOTs.
- * @param {Array} saved  the KOT's current lines (editing): an item already on it keeps its saved
- *   name, rate, discount and tax %, so re-saving an old KOT doesn't reprice it.
+ * The rows of one KOT -> the KOT: its details from the first row, its lines, and totals:
+ *   subTotal = sum(amount - discount); total = subTotal + tax.
+ */
+const toKot = (rows, maps) => {
+  const [first] = rows;
+  const items = rows.map((r) => toLine(r, maps.items));
+  const billed = isBilled(first);
+  const subTotal = round3(items.reduce((s, i) => s + i.amount - i.discount, 0));
+  const taxAmt = round3(items.reduce((s, i) => s + i.taxAmt, 0));
+  return {
+    id: first.kotno,
+    kotNo: first.kotno,
+    kotDateTime: first.kotdt,
+    tableNo: first.tableno,
+    cover: first.cover,
+    invS: first.invs,
+    waiterNo: first.waiter,
+    waiter: maps.waiters.get(first.waiter) ?? (first.waiter ? { waiterNo: first.waiter, name: null } : null),
+    memberId: first.pcode,
+    member: maps.members.get(first.pcode) ?? (first.pcode ? { memberId: first.pcode, firstName: first.pcode } : null),
+    memType: first.memtype,
+    prn: Math.max(...rows.map((r) => r.prn ?? 0)),
+    status: billed ? 'Billed' : 'Open',
+    bill: billed ? { billNo: first.invno, invS: first.invs, invNo: first.invno, invDateTime: first.invdt } : null,
+    discount: 0,
+    taxAmt,
+    subTotal,
+    total: round3(subTotal + taxAmt),
+    itemCount: items.length,
+    items,
+  };
+};
+
+/** kot_tran rows (any KOTs) -> KOTs, in the order of `kotNos` (or by KOT No). */
+async function toKots(rows, kotNos) {
+  const maps = await lookups(rows);
+  const byKot = new Map();
+  for (const r of rows) {
+    if (!byKot.has(r.kotno)) byKot.set(r.kotno, []);
+    byKot.get(r.kotno).push(r);
+  }
+  const order = kotNos ?? [...byKot.keys()].sort((a, b) => a - b);
+  return order.filter((n) => byKot.has(n)).map((n) => toKot(byKot.get(n), maps));
+}
+
+/** KOTs whose rows match `where` (any kot_tran filter), oldest first. */
+export async function findKots(where, db = prisma) {
+  const rows = await db.kotTran.findMany({ where: { kotno: { not: null }, ...where }, orderBy: { id: 'asc' } });
+  return toKots(rows);
+}
+
+/** Not billed yet (for other services). */
+export const unbilledWhere = UNBILLED;
+export { isBilled };
+
+const rowsOf = (db, kotno) => db.kotTran.findMany({ where: { kotno }, orderBy: { id: 'asc' } });
+
+async function getKot(kotno) {
+  const rows = await rowsOf(prisma, kotno);
+  if (!rows.length) throw ApiError.notFound('KOT not found');
+  return (await toKots(rows))[0];
+}
+
+const billedError = (kot) =>
+  new ApiError(409, `KOT ${kot.kotno} is billed (invoice ${kot.invs ?? ''}/${kot.invno}). It can't be changed.`, {
+    code: 'KOT_BILLED',
+  });
+
+/* ------------------------------- saving ------------------------------- */
+
+/**
+ * Item lines -> the per-line columns of kot_tran. Rate, discount and tax % can't be typed: they
+ * come from the item master (discount = the item's disc % of the line amount), and are stored on
+ * the row so later item changes don't alter old KOTs.
+ * Cancelled lines are left out (kot_tran has no status: a cancelled line is removed).
+ * @param {Array} saved  the KOT's current rows (editing): an item already on it keeps its saved
+ *   rate, discount % and tax %, so re-saving an old KOT doesn't reprice it.
  */
 async function buildLines(db, items, saved = []) {
-  const codes = [...new Set(items.map((i) => i.icode))];
+  const active = items.filter((l) => l.status !== 'Cancelled');
+  if (!active.length) throw invalid('items', 'Add at least one item');
+  const codes = [...new Set(active.map((i) => i.icode))];
   const found = await db.item.findMany({
     where: { icode: { in: codes } },
-    select: { icode: true, name: true, rate: true, tax: true, disc: true },
+    select: { icode: true, rate: true, tax: true, disc: true, category: true },
   });
   const byCode = new Map(found.map((i) => [i.icode, i]));
   const savedByCode = new Map();
-  for (const l of saved) if (!savedByCode.has(l.icode)) savedByCode.set(l.icode, l);
+  for (const r of saved) if (!savedByCode.has(r.icode)) savedByCode.set(r.icode, r);
 
-  return items.map((line, index) => {
+  return active.map((line) => {
     const item = byCode.get(line.icode);
-    if (!item) throw invalid(`items.${index}.icode`, `Item ${line.icode} (line ${index + 1}) doesn't exist`);
+    if (!item) {
+      const index = items.indexOf(line);
+      throw invalid(`items.${index}.icode`, `Item ${line.icode} (line ${index + 1}) doesn't exist`);
+    }
     const old = savedByCode.get(line.icode);
-
     const rate = old ? num(old.rate) : num(item.rate);
-    const amount = round3(line.qty * rate);
+    const amt = round3(line.qty * rate);
     // Discount: the item's disc %; a saved line keeps its own % (so it follows a qty change).
-    const discPer = old ? (num(old.amount) ? (num(old.discount) * 100) / num(old.amount) : 0) : num(item.disc);
-    const discount = Math.min(round3((amount * discPer) / 100), amount);
-    const taxPer = old ? num(old.taxPer) : num(item.tax);
-
+    const discPer = old ? (num(old.amt) ? (num(old.disc) * 100) / num(old.amt) : 0) : num(item.disc);
     return {
       icode: item.icode,
-      itemName: old?.itemName ?? item.name,
       qty: line.qty,
       rate,
-      amount,
-      discount,
-      taxPer,
-      taxAmt: round3(((amount - discount) * taxPer) / 100),
-      remarks: line.remarks ?? null,
-      status: line.status ?? 'Active',
+      amt,
+      disc: Math.min(round3((amt * discPer) / 100), amt),
+      taxamt: old ? num(old.taxamt) : num(item.tax),
+      kitchen: old ? old.kitchen : item.category,
     };
   });
 }
 
-const lineTax = (lines) => round3(lines.filter((l) => l.status !== 'Cancelled').reduce((s, l) => s + l.taxAmt, 0));
-
-/** Clear 422s instead of a foreign-key error, and the member's type for memType. */
+/** Clear 422s for an unknown waiter / member, and the member's type for memtype. */
 async function checkLinks(db, { waiterNo, memberId }) {
   if (waiterNo) {
     const waiter = await db.waiter.findUnique({ where: { waiterNo }, select: { id: true } });
@@ -140,246 +209,253 @@ async function checkLinks(db, { waiterNo, memberId }) {
 }
 
 /**
- * One waiter per table: while a table has open KOTs (not billed, not cancelled) it belongs to
- * their waiter, and another waiter can't take an order for it until it's free again. A waiter
- * can have several tables. Run inside the saving transaction: the advisory lock makes two
- * counters saving for the same table at once wait for each other, so both can't get through.
- * @param {number} [exceptId]  the KOT being edited (its own row doesn't count)
+ * One waiter per table: while a table has KOTs not billed yet it belongs to their waiter, and
+ * another waiter can't take an order for it. Run inside the saving transaction: the advisory
+ * lock makes two counters saving for the same table at once wait for each other.
+ * @param {number} [exceptKotNo]  the KOT being edited (its own rows don't count)
  */
-async function checkTableWaiter(tx, { tableNo, waiterNo, status = 'Open' }, exceptId) {
-  if (!tableNo || !waiterNo || status !== 'Open') return;
+async function checkTableWaiter(tx, { tableNo, waiterNo }, exceptKotNo) {
+  if (!tableNo || !waiterNo) return;
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`kot-table:${tableNo.toUpperCase()}`}))`;
-  const other = await tx.kot.findFirst({
+  const other = await tx.kotTran.findFirst({
     where: {
-      tableNo: { equals: tableNo, mode: 'insensitive' },
-      status: 'Open',
-      billId: null,
-      waiterNo: { not: waiterNo },
-      ...(exceptId && { id: { not: exceptId } }),
+      tableno: { equals: tableNo, mode: 'insensitive' },
+      waiter: { not: waiterNo },
+      ...UNBILLED,
+      ...(exceptKotNo && { kotno: { not: exceptKotNo } }),
     },
-    select: { kotNo: true, waiter: { select: waiterSelect } },
-    orderBy: { kotNo: 'asc' },
+    select: { kotno: true, waiter: true },
+    orderBy: { kotno: 'asc' },
   });
   if (!other) return;
-  const who = other.waiter ? `${other.waiter.waiterNo} · ${other.waiter.name}` : 'another waiter';
-  throw new ApiError(409, `Table ${tableNo} is with waiter ${who} (KOT ${other.kotNo}) until it's billed.`, {
+  const w = other.waiter && (await tx.waiter.findUnique({ where: { waiterNo: other.waiter }, select: waiterSelect }));
+  const who = w ? `${w.waiterNo} · ${w.name}` : (other.waiter ?? 'another waiter');
+  throw new ApiError(409, `Table ${tableNo} is with waiter ${who} (KOT ${other.kotno}) until it's billed.`, {
     code: 'TABLE_TAKEN',
     errors: [{ field: 'waiterNo', message: `Table ${tableNo} is with waiter ${who} until it's billed` }],
   });
 }
 
-/** Next KOT No: one after the highest. */
-const nextKotNo = async (tx) => ((await tx.kot.aggregate({ _max: { kotNo: true } }))._max.kotNo ?? 0) + 1;
-
 /**
- * Two KOTs saved at the same moment can pick the same KOT No; the unique index rejects
- * the second (P2002), and it simply tries again with fresh numbers.
+ * Next KOT No: one after the highest. KOTNO isn't unique in kot_tran (it repeats per line), so a
+ * lock (held until the transaction ends) stops two KOTs saved at once from taking the same number.
  */
-export const withRetry = async (fn, attempts = 3) => {
-  for (let attempt = 1; ; attempt += 1) {
-    try {
-      return await fn();
-    } catch (error) {
-      if (error?.code === 'P2002' && attempt < attempts) continue;
-      throw error;
-    }
+async function nextKotNo(tx) {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('kot-no'))`;
+  return ((await tx.kotTran.aggregate({ _max: { kotno: true } }))._max.kotno ?? 0) + 1;
+}
+
+/** The order's details, the same on every row of a KOT. */
+const headerColumns = (d) => ({
+  pcode: d.memberId ?? null,
+  tables: d.tableNo ?? null,
+  tableno: d.tableNo ?? null,
+  cover: d.cover ?? null,
+  waiter: d.waiterNo ?? null,
+  invs: d.invS ?? null,
+  memtype: d.memType ?? null,
+});
+
+/** Header fields sent in an update -> columns (fields not sent stay as they are). */
+const sentHeader = (data) => {
+  const map = {
+    memberId: ['pcode'],
+    tableNo: ['tables', 'tableno'],
+    cover: ['cover'],
+    waiterNo: ['waiter'],
+    invS: ['invs'],
+    memType: ['memtype'],
+  };
+  const out = {};
+  for (const [field, cols] of Object.entries(map)) {
+    if (field in data) for (const c of cols) out[c] = data[field] ?? null;
   }
+  return out;
 };
+
+/* ------------------------------- list ------------------------------- */
+
+/** WHERE for the list, on kot_tran rows (k); a KOT matches if any of its rows does. */
+function listWhere({ search, status, waiterNo, kitchen, dateFrom, dateTo }) {
+  const cond = [Prisma.sql`k.kotno IS NOT NULL`];
+  if (status === 'Open') cond.push(UNBILLED_SQL);
+  if (status === 'Billed') cond.push(Prisma.sql`NOT ${UNBILLED_SQL}`);
+  // Cancelled KOTs are deleted: none to list.
+  if (status === 'Cancelled') cond.push(Prisma.sql`FALSE`);
+  if (waiterNo) cond.push(Prisma.sql`k.waiter = ${waiterNo}`);
+  if (kitchen) cond.push(Prisma.sql`k.kitchen ILIKE ${kitchen}`);
+  if (dateFrom) cond.push(Prisma.sql`k.kotdt >= ${dayStart(dateFrom)}`);
+  if (dateTo) cond.push(Prisma.sql`k.kotdt <= ${dayEnd(dateTo)}`);
+  if (search) {
+    const like = `%${search}%`;
+    const or = [
+      Prisma.sql`k.tableno ILIKE ${like}`,
+      Prisma.sql`k.pcode ILIKE ${like}`,
+      Prisma.sql`k.waiter ILIKE ${like}`,
+      Prisma.sql`k.invno ILIKE ${like}`,
+      Prisma.sql`EXISTS (SELECT 1 FROM members m WHERE m.member_id = k.pcode AND (m."firstName" ILIKE ${like} OR m."lastName" ILIKE ${like}))`,
+      Prisma.sql`EXISTS (SELECT 1 FROM waiters w WHERE w.waiter_no = k.waiter AND w.w_name ILIKE ${like})`,
+    ];
+    if (/^\d{1,9}$/.test(search)) or.unshift(Prisma.sql`k.kotno = ${Number(search)}`);
+    cond.push(Prisma.sql`(${Prisma.join(or, ' OR ')})`);
+  }
+  return Prisma.join(cond, ' AND ');
+}
+
+/* ------------------------------- service ------------------------------- */
 
 export const kotService = {
   async list(query) {
-    const where = buildWhere(query);
-    const [rows, total] = await prisma.$transaction([
-      prisma.kot.findMany({ where, include: listInclude, orderBy: { [query.sortBy]: query.sortOrder }, ...toPrismaPage(query) }),
-      prisma.kot.count({ where }),
+    const where = listWhere(query);
+    const dir = query.sortOrder === 'asc' ? Prisma.sql`ASC` : Prisma.sql`DESC`;
+    const orderBy = query.sortBy === 'kotNo' ? Prisma.sql`k.kotno ${dir}` : Prisma.sql`MIN(k.kotdt) ${dir} NULLS LAST, k.kotno ${dir}`;
+    const limit = query.limit;
+    const offset = (query.page - 1) * query.limit;
+
+    const [page, [{ count }]] = await Promise.all([
+      prisma.$queryRaw`SELECT k.kotno FROM kot_tran k WHERE ${where} GROUP BY k.kotno ORDER BY ${orderBy} LIMIT ${limit} OFFSET ${offset}`,
+      prisma.$queryRaw`SELECT COUNT(DISTINCT k.kotno)::int AS count FROM kot_tran k WHERE ${where}`,
     ]);
-    return { items: rows.map(toListRow), meta: buildMeta(query, total) };
+    const kotNos = page.map((p) => p.kotno);
+    const rows = kotNos.length
+      ? await prisma.kotTran.findMany({ where: { kotno: { in: kotNos } }, orderBy: { id: 'asc' } })
+      : [];
+    const kots = await toKots(rows, kotNos);
+    // List rows only need the totals, not every line.
+    return { items: kots.map(({ items: _items, ...k }) => k), meta: buildMeta(query, count) };
   },
 
-  async getById(id) {
-    const kot = await prisma.kot.findUnique({ where: { id }, include: detailInclude });
-    if (!kot) throw ApiError.notFound('KOT not found');
-    return withTotals(kot);
-  },
+  getById: (kotNo) => getKot(kotNo),
 
   /**
-   * The server sets KOT No (next after the highest) and its date/time (now). Retried if another
-   * KOT took the same number at the same moment. The invoice No is given later, on the bill.
+   * One row per item, all with the new KOT No and the same date/time (now). The invoice No is
+   * given later, by the bill.
    */
   async create({ items, ...data }) {
     const member = await checkLinks(prisma, data);
     const lines = await buildLines(prisma, items);
 
-    return withRetry(async () => {
-      const kot = await prisma.$transaction(async (tx) => {
-        await checkTableWaiter(tx, data);
-        const now = new Date();
-        return tx.kot.create({
-          data: {
-            ...data,
-            kotNo: await nextKotNo(tx),
-            kotDateTime: now,
-            memType: data.memType ?? member?.memberType ?? null,
-            discount: data.discount ?? 0,
-            taxAmt: lineTax(lines),
-            items: { create: lines },
-          },
-          include: detailInclude,
-        });
+    const kotNo = await prisma.$transaction(async (tx) => {
+      await checkTableWaiter(tx, data);
+      const kotno = await nextKotNo(tx);
+      const now = new Date();
+      const header = headerColumns({ ...data, memType: data.memType ?? member?.memberType ?? null });
+      await tx.kotTran.createMany({
+        data: lines.map((l) => ({ ...header, ...l, kotno, kotdt: now, prn: 0 })),
       });
-      return withTotals(kot);
+      return kotno;
     });
+    return getKot(kotNo);
   },
 
   /**
-   * Sending items replaces all lines of the KOT. KOT No and date/time never change.
-   * A billed KOT can't be changed: cancel its bill first (that puts the KOT back to Open).
+   * Sending items replaces all rows of the KOT (KOT No, date/time and print count kept).
+   * Status Cancelled deletes the KOT's rows. A billed KOT can't be changed.
    */
-  async update(id, { items, ...data }) {
-    const existing = await prisma.kot.findUnique({
-      where: { id },
-      select: {
-        kotNo: true,
-        memberId: true,
-        tableNo: true,
-        waiterNo: true,
-        status: true,
-        bill: { select: { billNo: true } },
-        items: { orderBy: { id: 'asc' }, select: { icode: true, itemName: true, rate: true, amount: true, discount: true, taxPer: true } },
-      },
-    });
-    if (!existing) throw ApiError.notFound('KOT not found');
-    if (existing.bill) throw billedError(existing.bill);
+  async update(kotNo, { items, status, discount: _discount, kitchen: _kitchen, ...data }) {
+    const existing = await rowsOf(prisma, kotNo);
+    if (!existing.length) throw ApiError.notFound('KOT not found');
+    const [first] = existing;
+    if (isBilled(first)) throw billedError(first);
+
+    if (status === 'Cancelled') {
+      const kot = (await toKots(existing))[0];
+      await prisma.kotTran.deleteMany({ where: { kotno: kotNo } });
+      return { ...kot, status: 'Cancelled' };
+    }
 
     const member = await checkLinks(prisma, data);
     // A new member and no memType sent: take the new member's type.
-    if ('memberId' in data && data.memberId !== existing.memberId && data.memType === undefined) {
+    if ('memberId' in data && data.memberId !== first.pcode && data.memType === undefined) {
       data.memType = member?.memberType ?? null;
     }
-    if (data.discount === null) data.discount = 0;
+    const lines = items ? await buildLines(prisma, items, existing) : null;
 
-    const lines = items ? await buildLines(prisma, items, existing.items) : null;
-
-    return withRetry(async () => {
-      const kot = await prisma.$transaction(async (tx) => {
-        // The KOT as it will be after this change (fields not sent stay as they are).
-        await checkTableWaiter(
-          tx,
-          {
-            tableNo: 'tableNo' in data ? data.tableNo : existing.tableNo,
-            waiterNo: 'waiterNo' in data ? data.waiterNo : existing.waiterNo,
-            status: data.status ?? existing.status,
-          },
-          id,
-        );
-        if (lines) await tx.kotItem.deleteMany({ where: { kotNo: existing.kotNo } });
-        return tx.kot.update({
-          where: { id },
-          data: {
-            ...data,
-            ...(lines && { taxAmt: lineTax(lines), items: { create: lines } }),
-          },
-          include: detailInclude,
-        });
-      });
-      return withTotals(kot);
+    await prisma.$transaction(async (tx) => {
+      // The KOT as it will be after this change (fields not sent stay as they are).
+      await checkTableWaiter(
+        tx,
+        {
+          tableNo: 'tableNo' in data ? data.tableNo : first.tableno,
+          waiterNo: 'waiterNo' in data ? data.waiterNo : first.waiter,
+        },
+        kotNo,
+      );
+      const changed = sentHeader(data);
+      if (!lines) {
+        if (Object.keys(changed).length) await tx.kotTran.updateMany({ where: { kotno: kotNo }, data: changed });
+        return;
+      }
+      const keep = {
+        pcode: first.pcode,
+        tables: first.tables,
+        tableno: first.tableno,
+        cover: first.cover,
+        waiter: first.waiter,
+        invs: first.invs,
+        memtype: first.memtype,
+        kotno: kotNo,
+        kotdt: first.kotdt,
+        prn: Math.max(...existing.map((r) => r.prn ?? 0)),
+        ...changed,
+      };
+      await tx.kotTran.deleteMany({ where: { kotno: kotNo } });
+      await tx.kotTran.createMany({ data: lines.map((l) => ({ ...keep, ...l })) });
     });
+    return getKot(kotNo);
   },
 
   /**
-   * Record a print: adds 1 to prn (the database does the counting, so two prints at once both count)
-   * and returns the full KOT to print. The client prints it; this can't know whether paper came out.
+   * Record a print: adds 1 to prn on every row of the KOT and returns the KOT to print. The client
+   * prints it; this can't know whether paper came out.
    */
-  async markPrinted(id) {
-    const kot = await prisma.kot.update({ where: { id }, data: { prn: { increment: 1 } }, include: detailInclude });
-    return withTotals(kot);
+  async markPrinted(kotNo) {
+    const rows = await rowsOf(prisma, kotNo);
+    if (!rows.length) throw ApiError.notFound('KOT not found');
+    const prn = Math.max(...rows.map((r) => r.prn ?? 0)) + 1;
+    await prisma.kotTran.updateMany({ where: { kotno: kotNo }, data: { prn } });
+    return getKot(kotNo);
   },
 
-  /**
-   * A KOT is never deleted once created: it stays on record. To drop one, cancel it (status
-   * Cancelled, left out of totals and billing). The route stays so old clients get this reason.
-   */
-  async remove(id) {
-    const kot = await prisma.kot.findUnique({ where: { id }, select: { kotNo: true } });
-    if (!kot) throw ApiError.notFound('KOT not found');
-    throw new ApiError(409, `KOT ${kot.kotNo} can't be deleted. Cancel it instead.`, { code: 'KOT_NO_DELETE' });
+  /** Deleting = cancelling: the KOT's rows are removed (not allowed once billed). */
+  async remove(kotNo) {
+    return this.update(kotNo, { status: 'Cancelled' });
   },
 
   /**
    * For the form and filters: active waiters, the fixed kitchens and invoice series
    * (constants/kotOptions.js), tables already used, and the busy (running) tables, i.e. those
-   * with open KOTs, so a new order for the same table can start from them:
+   * with KOTs not billed yet, so a new order for the same table can start from them:
    *   busyTables: [{ tableNo, waiter, member, cover, invS, kotNos, total,
    *                  kots: [{ id, kotNo, kotDateTime, itemCount, total, prn,
-   *                           items: [{ icode, itemName, category, qty, rate, amount, discount,
-   *                                     taxPer, taxAmt, status }] }] }]
-   * waiter / member / cover / invS are from the table's latest open KOT; total is all of them;
-   * prn is how many times each KOT was printed (0 = not yet).
+   *                           items: [{ icode, itemName, category, taxType, qty, rate, amount,
+   *                                     discount, taxPer, taxAmt, status }] }] }]
+   * waiter / member / cover / invS are from the table's latest open KOT; total is all of them.
    */
   async options() {
-    const [waiters, tables, open] = await prisma.$transaction([
+    const [waiters, tables, open] = await Promise.all([
       prisma.waiter.findMany({ where: { status: 'Active' }, select: waiterSelect }),
-      prisma.kot.findMany({ where: { tableNo: { not: null } }, distinct: ['tableNo'], select: { tableNo: true } }),
-      prisma.kot.findMany({
-        where: { tableNo: { not: null }, status: 'Open', billId: null },
-        select: {
-          id: true,
-          kotNo: true,
-          kotDateTime: true,
-          prn: true,
-          tableNo: true,
-          cover: true,
-          invS: true,
-          discount: true,
-          taxAmt: true,
-          waiter: { select: waiterSelect },
-          member: { select: memberSelect },
-          items: {
-            select: {
-              icode: true,
-              itemName: true,
-              qty: true,
-              rate: true,
-              amount: true,
-              discount: true,
-              taxPer: true,
-              taxAmt: true,
-              status: true,
-              item: { select: { category: true, taxType: true } },
-            },
-            orderBy: { id: 'asc' },
-          },
-        },
-        orderBy: { kotNo: 'asc' },
-      }),
+      prisma.kotTran.findMany({ where: { tableno: { not: null } }, distinct: ['tableno'], select: { tableno: true } }),
+      prisma.kotTran.findMany({ where: { tableno: { not: null }, kotno: { not: null }, ...UNBILLED }, orderBy: { id: 'asc' } }),
     ]);
     // Natural order, so "2" comes before "10".
     const natural = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
 
     const busy = new Map();
-    for (const kot of open) {
+    for (const kot of await toKots(open)) {
       const key = kot.tableNo.toUpperCase();
-      const { total, itemCount } = withTotals(kot);
       const prev = busy.get(key);
       const entry = {
         id: kot.id,
         kotNo: kot.kotNo,
         kotDateTime: kot.kotDateTime,
-        itemCount,
-        total,
+        itemCount: kot.itemCount,
+        total: kot.total,
         prn: kot.prn,
-        items: kot.items.map((i) => ({
-          icode: i.icode,
-          itemName: i.itemName,
-          category: i.item?.category ?? null,
-          taxType: i.item?.taxType ?? null,
-          qty: num(i.qty),
-          rate: num(i.rate),
-          amount: num(i.amount),
-          discount: num(i.discount),
-          taxPer: num(i.taxPer),
-          taxAmt: num(i.taxAmt),
-          status: i.status,
+        items: kot.items.map(({ id: _id, item, kitchen, remarks: _r, ...i }) => ({
+          ...i,
+          category: kitchen ?? item?.category ?? null,
+          taxType: item?.taxType ?? null,
         })),
       };
       busy.set(key, {
@@ -391,7 +467,7 @@ export const kotService = {
         invS: kot.invS ?? prev?.invS ?? null,
         kotNos: [...(prev?.kotNos ?? []), kot.kotNo],
         kots: [...(prev?.kots ?? []), entry],
-        total: round3((prev?.total ?? 0) + total),
+        total: round3((prev?.total ?? 0) + kot.total),
       });
     }
 
@@ -399,7 +475,7 @@ export const kotService = {
       waiters: waiters.sort((a, b) => natural(a.waiterNo, b.waiterNo)),
       kitchens: [...KITCHENS],
       invoiceSeries: [...INVOICE_SERIES],
-      tables: tables.map((t) => t.tableNo).sort(natural),
+      tables: tables.map((t) => t.tableno).sort(natural),
       busyTables: [...busy.values()].sort((a, b) => natural(a.tableNo, b.tableNo)),
     };
   },

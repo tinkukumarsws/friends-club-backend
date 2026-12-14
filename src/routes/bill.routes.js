@@ -9,7 +9,8 @@ import { createBillSchema, getBillSchema, listBillsSchema, openKotsSchema, updat
 
 /**
  * Bills: one bill (with the invoice No) for one or more open KOTs. ADMIN has full access; other
- * users need the BILLING module permission. Cancelling a bill needs `delete`: it releases the KOTs.
+ * users need the BILLING module permission. Cancelling a bill needs `delete`: it deletes the invoice
+ * (transaction + item_tran rows) and opens its KOTs again.
  */
 const router = Router();
 const can = (action) => requirePermission(MODULES.BILLING, action);

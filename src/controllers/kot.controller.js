@@ -30,7 +30,8 @@ export const kotController = {
 
   async update(req, res) {
     const kot = await kotService.update(req.validated.params.id, req.body);
-    sendSuccess(res, { data: kot, message: `KOT ${kot.kotNo} updated successfully` });
+    const done = kot.status === 'Cancelled' ? 'cancelled' : 'updated';
+    sendSuccess(res, { data: kot, message: `KOT ${kot.kotNo} ${done} successfully` });
   },
 
   async print(req, res) {

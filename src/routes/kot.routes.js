@@ -31,6 +31,7 @@ router.post('/', can('create'), validate(createKotSchema), kotController.create)
 router.patch('/:id', can('update'), validate(updateKotSchema), kotController.update);
 // Anyone who can see a KOT can print it; each print adds 1 to its print count (prn).
 router.post('/:id/print', can('view'), validate(getKotSchema), kotController.print);
+// Deleting = cancelling: the KOT's rows are removed.
 router.delete('/:id', can('delete'), validate(deleteKotSchema), kotController.remove);
 
 export default router;
