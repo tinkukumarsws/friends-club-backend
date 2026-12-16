@@ -1,5 +1,9 @@
 import { prisma } from '../lib/prisma.js';
 import { ApiError } from '../utils/ApiError.js';
+import { fileExists, removeFile, saveFile, storedPath } from '../utils/fileStorage.js';
+import { logger } from '../utils/logger.js';
+import { buildSignedBillPdf } from './billPdf.js';
+import { toApiError } from '../middlewares/errorHandler.js';
 import { toPrismaPage, buildMeta } from '../utils/pagination.js';
 import { INVOICE_SERIES } from '../constants/kotOptions.js';
 import { PAYMENT_MODES } from '../constants/billOptions.js';
@@ -157,8 +161,55 @@ async function kotNosOf(rows) {
   return out;
 }
 
+/* --------------------------- signed copy --------------------------- */
+
+/**
+ * The signed bill: the member signs on screen, and the server makes the bill's PDF (from the
+ * invoice's item lines, i.e. what the KOTs ordered) with that signature on it. The PDF is kept
+ * on disk (UPLOAD_DIR); bill_signed_copy holds its path.
+ */
+export const SIGNATURE_MAX_BYTES = 300 * 1024;
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+/** "data:image/png;base64,..." -> the PNG, or a 422. */
+function signaturePng(dataUrl) {
+  const match = /^data:image\/png;base64,([A-Za-z0-9+/]+={0,2})$/.exec(String(dataUrl ?? '').trim());
+  const png = match ? Buffer.from(match[1], 'base64') : null;
+  if (!png?.length || !png.subarray(0, 8).equals(PNG_MAGIC)) throw invalid('signature', 'The signature is missing. Ask the member to sign.');
+  if (png.length > SIGNATURE_MAX_BYTES) throw invalid('signature', 'The signature image is too large');
+  return png;
+}
+
+const signedCopyMeta = {
+  fileName: true,
+  mimeType: true,
+  size: true,
+  uploadedAt: true,
+  uploadedBy: { select: { id: true, name: true } },
+};
+
+/** Signed-copy details (no file) of these transactions, by transaction id. */
+async function signedCopiesOf(rows, db = prisma) {
+  if (!rows.length) return new Map();
+  const copies = await db.billSignedCopy.findMany({
+    where: { transactionId: { in: rows.map((r) => r.id) } },
+    select: { transactionId: true, ...signedCopyMeta },
+  });
+  return new Map(copies.map(({ transactionId, ...c }) => [transactionId, c]));
+}
+
+/** "Invoice HD-70705 signed.pdf": a safe file name for the download. */
+const signedFileName = (t, ext) => `Invoice ${[t.invs, t.invno].filter(Boolean).join('-')} signed.${ext}`.replace(/[^\w .-]/g, '_');
+
+/** Where the file is stored, under UPLOAD_DIR: "bills/2026/12/70705-HD-1765790000000.pdf" (a month per folder). */
+const signedCopyPath = (t, ext, when) => {
+  const month = `${when.getFullYear()}/${String(when.getMonth() + 1).padStart(2, '0')}`;
+  const name = `${[t.invno, t.invs].filter(Boolean).join('-') || `bill${t.id}`}-${when.getTime()}`.replace(/[^\w-]/g, '_');
+  return `bills/${month}/${name}.${ext}`;
+};
+
 /** A transaction row -> the bill as the API gives it. */
-const toBill = (t, { members, kotNos, items, kots, waiter }) => {
+const toBill = (t, { members, kotNos, items, kots, waiter, signedCopies }) => {
   const lineDiscount = items ? round2(items.reduce((s, i) => s + num(i.discamt), 0)) : null;
   const discamt = num(t.discamt);
   const itemTax = items ? round2(items.reduce((s, i) => s + num(i.taxamt), 0)) : null;
@@ -193,6 +244,8 @@ const toBill = (t, { members, kotNos, items, kots, waiter }) => {
     paymentMode: t.cash,
     status: 'Active',
     prn: t.prn ?? 0,
+    // The member's signed copy (file details only; GET /bills/:id/signed-copy gives the file).
+    signedCopy: signedCopies?.get(t.id) ?? null,
     ...(items && { items: items.map((i) => ({ ...i, qty: num(i.qty), rate: num(i.rate), amt: num(i.amt) })) }),
     ...(kots && { kots }),
   };
@@ -202,12 +255,13 @@ async function getBill(id, db = prisma) {
   const t = await db.saleTransaction.findUnique({ where: { id } });
   if (!t) throw ApiError.notFound('Bill not found');
   const inv = { invs: t.invs, invno: t.invno };
-  const [members, kotNos, items, kots, waiter] = await Promise.all([
+  const [members, kotNos, items, kots, waiter, signedCopies] = await Promise.all([
     membersOf([t]),
     kotNosOf([t]),
     db.itemTran.findMany({ where: inv, orderBy: { sno: 'asc' } }),
     findKots(inv, db),
     t.waiter ? db.waiter.findUnique({ where: { waiterNo: t.waiter }, select: waiterSelect }) : null,
+    signedCopiesOf([t], db),
   ]);
   const names = new Map(
     (await db.item.findMany({ where: { icode: { in: items.map((i) => i.icode) } }, select: { icode: true, name: true } })).map((i) => [
@@ -221,8 +275,59 @@ async function getBill(id, db = prisma) {
     items: items.map((i) => ({ ...i, itemName: names.get(i.icode) ?? `Item ${i.icode}` })),
     kots,
     waiter,
+    signedCopies,
   });
 }
+
+/**
+ * The KOTs to bill, checked (all exist, all open, one member) and priced. Used to save a bill
+ * and to show it as a PDF before saving, so both have the same figures.
+ */
+async function prepareBill({ kotIds, invS, discount, guest = false }) {
+  const kots = await findKots({ kotno: { in: kotIds } });
+  if (kots.length !== kotIds.length) throw invalid('kotIds', 'Some of these KOTs no longer exist. Reload and try again.');
+  const billed = kots.filter((k) => k.status !== 'Open');
+  if (billed.length) {
+    throw new ApiError(409, `KOT ${billed.map((k) => k.kotNo).join(', ')} is already billed. Reload and try again.`, {
+      code: 'KOT_NOT_OPEN',
+    });
+  }
+  const members = [...new Set(kots.map((k) => k.memberId).filter(Boolean))];
+  if (members.length > 1) {
+    throw invalid('kotIds', `These KOTs are for different members (${members.join(', ')}). Bill each member separately.`);
+  }
+  const { lines, totals } = priceBill(kots, { invS, guest, billDiscount: discount ?? 0 });
+  if (totals.invamt < 0) throw invalid('discount', 'Discount is more than the bill amount');
+  // The latest KOT's details (table, waiter, cover, member type) go on the invoice.
+  return { kots, members, lines, totals, last: kots[kots.length - 1] };
+}
+
+/** A bill not saved yet, in the shape getBill gives (for its PDF). The invoice No is set on saving. */
+const draftBill = ({ kots, members, lines, totals, last }, { invS, paymentMode }) => ({
+  id: null,
+  invS,
+  invNo: null,
+  billDateTime: new Date(),
+  memberId: members[0] ?? null,
+  member: kots.find((k) => k.member)?.member ?? null,
+  memType: last.memType,
+  tableNo: tablesOf(kots),
+  cover: last.cover,
+  waiter: last.waiter ?? null,
+  kotNos: kots.map((k) => k.kotNo).sort((a, b) => a - b),
+  items: lines,
+  grossTotal: totals.totamt,
+  lineDiscount: totals.lineDiscount,
+  discount: totals.billDiscount,
+  contri: totals.scharge,
+  contriGst: round2(totals.st - totals.itemTax),
+  taxAmt: totals.st,
+  packRate: totals.packrate,
+  packing: totals.packamt,
+  roundOff: totals.roundamt,
+  total: totals.invamt,
+  paymentMode: paymentMode ?? PAYMENT_MODES[0].value,
+});
 
 /* ------------------------------- service ------------------------------- */
 
@@ -254,8 +359,8 @@ export const billService = {
       prisma.saleTransaction.findMany({ where, orderBy: { [orderField]: sortOrder }, ...toPrismaPage(page) }),
       prisma.saleTransaction.count({ where }),
     ]);
-    const [members, kotNos] = await Promise.all([membersOf(rows), kotNosOf(rows)]);
-    return { items: rows.map((t) => toBill(t, { members, kotNos })), meta: buildMeta(page, total) };
+    const [members, kotNos, signedCopies] = await Promise.all([membersOf(rows), kotNosOf(rows), signedCopiesOf(rows)]);
+    return { items: rows.map((t) => toBill(t, { members, kotNos, signedCopies })), meta: buildMeta(page, total) };
   },
 
   getById: (id) => getBill(id),
@@ -287,24 +392,10 @@ export const billService = {
    * set here. Writes one transaction row, the item_tran rows, and the invoice on the KOTs' rows.
    * If one of the KOTs was billed meanwhile (another counter), nothing is saved.
    */
-  async create({ kotIds, invS, discount, paymentMode, guest = false }) {
-    const kots = await findKots({ kotno: { in: kotIds } });
-    if (kots.length !== kotIds.length) throw invalid('kotIds', 'Some of these KOTs no longer exist. Reload and try again.');
-    const billed = kots.filter((k) => k.status !== 'Open');
-    if (billed.length) {
-      throw new ApiError(409, `KOT ${billed.map((k) => k.kotNo).join(', ')} is already billed. Reload and try again.`, {
-        code: 'KOT_NOT_OPEN',
-      });
-    }
-    const members = [...new Set(kots.map((k) => k.memberId).filter(Boolean))];
-    if (members.length > 1) {
-      throw invalid('kotIds', `These KOTs are for different members (${members.join(', ')}). Bill each member separately.`);
-    }
-
-    const { lines, totals } = priceBill(kots, { invS, guest, billDiscount: discount ?? 0 });
-    if (totals.invamt < 0) throw invalid('discount', 'Discount is more than the bill amount');
-    // The latest KOT's details (table, waiter, cover, member type) go on the invoice.
-    const last = kots[kots.length - 1];
+  async create({ kotIds, invS, discount, paymentMode, guest = false, signature }, { userId } = {}) {
+    // Signed while billing: a bad signature stops the bill before anything is saved.
+    if (signature) signaturePng(signature);
+    const { kots, members, lines, totals, last } = await prepareBill({ kotIds, invS, discount, guest });
 
     const id = await prisma.$transaction(async (tx) => {
       const now = new Date();
@@ -348,7 +439,21 @@ export const billService = {
       });
       return t.id;
     });
-    return getBill(id);
+    if (!signature) return getBill(id);
+    // The bill is saved; now its signed PDF (with the real invoice No). If that fails the bill
+    // stays saved, unsigned, and the client is told so it can be signed from Bills.
+    try {
+      return await billService.signBill(id, { signature, userId });
+    } catch (error) {
+      logger.warn(`Bill #${id} saved but its signed PDF failed`, error);
+      return { ...(await getBill(id)), signError: toApiError(error)?.message ?? "The signed PDF couldn't be saved" };
+    }
+  },
+
+  /** The bill these KOTs would make, as the PDF the member signs before it is saved (no invoice No yet). */
+  async previewPdf({ kotIds, invS, discount, paymentMode, guest = false }) {
+    const prepared = await prepareBill({ kotIds, invS, discount, guest });
+    return buildSignedBillPdf(draftBill(prepared, { invS, paymentMode }));
   },
 
   /** Only the payment mode (CASH column) can change after billing. */
@@ -366,12 +471,15 @@ export const billService = {
   async cancel(id) {
     const bill = await getBill(id);
     const inv = { invs: bill.invS, invno: bill.invNo };
+    // Its signed copy's row goes with the transaction (cascade); the file is deleted after.
+    const signed = await prisma.billSignedCopy.findUnique({ where: { transactionId: id }, select: { path: true } });
     await prisma.$transaction([
       prisma.kotTran.updateMany({ where: inv, data: { invno: null, invdt: null } }),
       prisma.itemTran.deleteMany({ where: inv }),
       prisma.saleTransaction.delete({ where: { id } }),
     ]);
-    return { ...bill, status: 'Cancelled', kots: [] };
+    if (signed) await removeFile(signed.path).catch((e) => logger.warn(`Couldn't delete ${signed.path}`, e));
+    return { ...bill, status: 'Cancelled', signedCopy: null, kots: [] };
   },
 
   /** Record a print (prn + 1) and return the full bill to print. */
@@ -379,6 +487,92 @@ export const billService = {
     const t = await prisma.saleTransaction.findUnique({ where: { id }, select: { id: true } });
     if (!t) throw ApiError.notFound('Bill not found');
     await prisma.saleTransaction.update({ where: { id }, data: { prn: { increment: 1 } } });
+    return getBill(id);
+  },
+
+  /**
+   * The member signed the bill on screen: make the signed bill PDF from the saved invoice (its
+   * item lines and totals; nothing about the bill comes from the client), store it, point the
+   * bill at it.
+   * @param {string}  signature   the drawing as "data:image/png;base64,..."
+   * @param {boolean} canReplace  a bill already signed may be signed again (it replaces the PDF)
+   */
+  async signBill(id, { signature, userId, canReplace = false }) {
+    const png = signaturePng(signature);
+    const bill = await getBill(id);
+    if (bill.signedCopy && !canReplace) {
+      throw ApiError.conflict(`Invoice ${bill.invS} / ${bill.invNo} is already signed`, { code: 'ALREADY_SIGNED' });
+    }
+
+    const now = new Date();
+    let pdf;
+    try {
+      pdf = await buildSignedBillPdf(bill, { signature: png, signedAt: now });
+    } catch (error) {
+      // pdfkit couldn't read the PNG.
+      logger.warn(`Signed bill PDF for #${id} failed`, error);
+      throw invalid('signature', "The signature couldn't be read. Ask the member to sign again.");
+    }
+
+    // The file goes on disk first; the row then points at it. Each signing gets a new file name,
+    // so a replaced PDF is never overwritten before the row has moved on.
+    const t = { id, invs: bill.invS, invno: bill.invNo };
+    const relPath = signedCopyPath(t, 'pdf', now);
+    await saveFile(relPath, pdf);
+
+    let oldPath = null;
+    try {
+      await prisma.$transaction(async (tx) => {
+        // One signing per bill at a time, so the replaced file is always the one deleted.
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('bill-signed-copy'), ${id})`;
+        oldPath = (await tx.billSignedCopy.findUnique({ where: { transactionId: id }, select: { path: true } }))?.path ?? null;
+        if (oldPath && !canReplace) {
+          throw ApiError.conflict(`Invoice ${bill.invS} / ${bill.invNo} is already signed`, { code: 'ALREADY_SIGNED' });
+        }
+        const row = {
+          path: relPath,
+          fileName: signedFileName(t, 'pdf'),
+          mimeType: 'application/pdf',
+          size: pdf.length,
+          uploadedById: userId ?? null,
+          uploadedAt: now,
+        };
+        await tx.billSignedCopy.upsert({ where: { transactionId: id }, create: { transactionId: id, ...row }, update: row });
+      });
+    } catch (error) {
+      await removeFile(relPath).catch(() => {});
+      throw error;
+    }
+    if (oldPath && oldPath !== relPath) await removeFile(oldPath).catch((e) => logger.warn(`Couldn't delete ${oldPath}`, e));
+    return getBill(id);
+  },
+
+  /** The bill as the PDF the member signs (same layout, empty signature space). Not stored. */
+  async billPdf(id) {
+    const bill = await getBill(id);
+    const pdf = await buildSignedBillPdf(bill);
+    return { pdf, fileName: signedFileName({ invs: bill.invS, invno: bill.invNo }, 'pdf').replace(' signed', '') };
+  },
+
+  /** The signed copy: { fileName, mimeType, size, filePath } (filePath: absolute, on disk). */
+  async getSignedCopy(id) {
+    const copy = await prisma.billSignedCopy.findUnique({
+      where: { transactionId: id },
+      select: { path: true, fileName: true, mimeType: true, size: true },
+    });
+    if (!copy) throw ApiError.notFound('This bill has not been signed yet');
+    if (!(await fileExists(copy.path))) {
+      throw ApiError.notFound('The signed bill PDF is missing on the server. Ask the member to sign again.', { code: 'FILE_MISSING' });
+    }
+    return { fileName: copy.fileName, mimeType: copy.mimeType, size: copy.size, filePath: storedPath(copy.path) };
+  },
+
+  /** Delete the signed bill: its row, then its PDF. */
+  async removeSignedCopy(id) {
+    const copy = await prisma.billSignedCopy.findUnique({ where: { transactionId: id }, select: { id: true, path: true } });
+    if (!copy) throw ApiError.notFound('This bill has not been signed yet');
+    await prisma.billSignedCopy.delete({ where: { id: copy.id } });
+    await removeFile(copy.path).catch((e) => logger.warn(`Couldn't delete ${copy.path}`, e));
     return getBill(id);
   },
 };

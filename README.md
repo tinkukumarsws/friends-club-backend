@@ -48,6 +48,7 @@ The variables are validated at startup by `src/config/env.js`. The app exits wit
 | `CORS_ORIGIN` | `http://localhost:3000` | Comma-separated list of allowed frontends |
 | `BCRYPT_SALT_ROUNDS` | `10` | |
 | `TRUST_PROXY` | `0` | Set to `1` behind a proxy / load balancer |
+| `UPLOAD_DIR` | `uploads` | Folder for uploaded files (bills' signed copies), relative to the backend folder or absolute. Back it up with the database; don't serve it as a public folder |
 | `SEED_ADMIN_EMAIL`, `SEED_ADMIN_PASSWORD` | — | Used only by `npm run db:seed` |
 
 ## Scripts

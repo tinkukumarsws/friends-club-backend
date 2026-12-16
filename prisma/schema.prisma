@@ -81,6 +81,7 @@ model User {
 
   permissions    UserPermission[]
   membersCreated Member[]         @relation("MemberCreatedBy")
+  billsSigned    BillSignedCopy[] @relation("BillSignedCopyUploadedBy")
 
   @@map("users")
 }
@@ -378,9 +379,30 @@ model SaleTransaction {
   packrate Decimal?  @db.Decimal(14, 3)
   packamt  Decimal?  @db.Decimal(14, 3)
 
+  signedCopy BillSignedCopy?
+
   @@index([invs, invno])
   @@index([invdt])
   @@index([pcode])
   @@map("transaction")
+}
+
+/// The bill signed by the member: a photo / scan (JPEG, PNG, WebP) or PDF of the printed bill,
+/// uploaded after billing. One per bill; uploading again replaces it. Deleted with the bill on cancel.
+/// The file is kept on the server's disk (UPLOAD_DIR); `path` is where, relative to UPLOAD_DIR.
+model BillSignedCopy {
+  id            Int             @id @default(autoincrement())
+  transactionId Int             @unique
+  transaction   SaleTransaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  /// e.g. "bills/2026/12/70705-HD-1765790000000.jpg"
+  path          String
+  fileName      String
+  mimeType      String
+  size          Int
+  uploadedById  Int?
+  uploadedBy    User?           @relation("BillSignedCopyUploadedBy", fields: [uploadedById], references: [id], onDelete: SetNull)
+  uploadedAt    DateTime        @default(now())
+
+  @@map("bill_signed_copy")
 }
 

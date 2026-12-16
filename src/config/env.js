@@ -24,6 +24,10 @@ const schema = z.object({
   BCRYPT_SALT_ROUNDS: z.coerce.number().int().min(8).max(15).default(10),
   // Set to 1 when running behind a proxy / load balancer (needed for correct client IPs).
   TRUST_PROXY: z.coerce.number().int().min(0).default(0),
+
+  // Folder for uploaded files (bill signed copies), relative to the backend folder or absolute.
+  // Keep it outside any public / static folder: files are only served through the API.
+  UPLOAD_DIR: z.string().trim().min(1).default('uploads'),
 });
 
 const parsed = schema.safeParse(process.env);
