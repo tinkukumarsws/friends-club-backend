@@ -139,11 +139,15 @@ export const memberService = {
   },
 
   /**
-   * Bulk import: validate and create each row on its own, so good rows are saved even
-   * when others fail. Rows run one after another to keep member ids in file order.
-   * @returns {{ created: number, results: Array<{ row, success, memberId?, errors? }> }}
+   * Bulk import: validate and save each row on its own, so good rows are saved even when others
+   * fail. Rows run one after another to keep member ids in file order.
+   * A PCODE (memberId) already here updates that member when the user may update members
+   * (otherwise it fails with "Member id already exists"). On update the sheet's values replace
+   * the stored ones, except: the status is kept, dependents are kept unless the sheet lists some,
+   * and the nominee is kept (the sheet has no nominee columns).
+   * @returns {{ created, updated, results: Array<{ row, success, action?, memberId?, errors? }> }}
    */
-  async importMany(rows, currentUser) {
+  async importMany(rows, currentUser, { canUpdate = false } = {}) {
     const results = [];
     for (const { row, data } of rows) {
       const parsed = await createMemberSchema.body.safeParseAsync(data);
@@ -152,8 +156,18 @@ export const memberService = {
         continue;
       }
       try {
+        const { memberId } = parsed.data;
+        const existing =
+          canUpdate && memberId ? await prisma.member.findUnique({ where: { memberId }, select: { id: true } }) : null;
+        if (existing) {
+          const { memberId: _id, status: _status, dependents, ...values } = parsed.data;
+          for (const key of Object.keys(values)) if (key === 'hasNominee' || key.startsWith('nominee')) delete values[key];
+          await this.update(existing.id, { ...values, ...(dependents.length && { dependents }) });
+          results.push({ row, success: true, action: 'updated', memberId });
+          continue;
+        }
         const member = await this.create(parsed.data, currentUser);
-        results.push({ row, success: true, memberId: member.memberId });
+        results.push({ row, success: true, action: 'created', memberId: member.memberId });
       } catch (error) {
         const apiError = toApiError(error);
         if (!apiError) logger.error(`member import row ${row}`, error);
@@ -162,7 +176,11 @@ export const memberService = {
         results.push({ row, success: false, errors: [apiError?.message ?? 'Could not save this row'] });
       }
     }
-    return { created: results.filter((r) => r.success).length, results };
+    return {
+      created: results.filter((r) => r.action === 'created').length,
+      updated: results.filter((r) => r.action === 'updated').length,
+      results,
+    };
   },
 
   /** Dependents are removed with the member (onDelete: Cascade). */

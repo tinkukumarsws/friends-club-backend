@@ -15,6 +15,14 @@ export const userController = {
     sendCreated(res, await userService.create(req.body, req.user), 'User created successfully');
   },
 
+  async importMany(req, res) {
+    const result = await userService.importMany(req.body.users, req.user);
+    sendSuccess(res, {
+      data: result,
+      message: `${result.created} added, ${result.updated} updated of ${req.body.users.length} users`,
+    });
+  },
+
   async update(req, res) {
     const user = await userService.update(req.validated.params.id, req.body, req.user);
     sendSuccess(res, { data: user, message: 'User updated successfully' });

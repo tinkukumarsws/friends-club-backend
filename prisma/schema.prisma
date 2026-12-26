@@ -76,8 +76,8 @@ model User {
   password  String
   userType  Role     @default(EMP)
   isActive  Boolean  @default(true)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
 
   permissions    UserPermission[]
   membersCreated Member[]         @relation("MemberCreatedBy")
@@ -170,8 +170,8 @@ model Member {
 
   createdById Int?
   createdBy   User?    @relation("MemberCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @db.Timestamptz(3)
 
   @@index([status])
   @@index([memberType])
@@ -188,7 +188,7 @@ model MemberDependent {
   name        String
   dob         DateTime? @db.Date
   mobile      String?
-  createdAt   DateTime  @default(now())
+  createdAt   DateTime  @default(now()) @db.Timestamptz(3)
 
   @@index([memberRefId])
   @@map("member_dependents")
@@ -228,8 +228,8 @@ model Item {
   /// Inactive items stay on record but are no longer in use.
   status      ItemStatus @default(Active)
 
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
 
   @@index([name])
   @@index([shop])
@@ -257,8 +257,8 @@ model Waiter {
   post      String?      @map("w_post")
   /// Inactive waiters stay on record but no longer work here.
   status    WaiterStatus @default(Active)
-  createdAt DateTime     @default(now())
-  updatedAt DateTime     @updatedAt
+  createdAt DateTime     @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime     @updatedAt @db.Timestamptz(3)
 
   @@index([name])
   @@index([status])
@@ -281,20 +281,19 @@ model KotTran {
   id      Int       @id @default(autoincrement())
   kotno   Int?
   /// Date and time the KOT was made (the old KOTT time is part of it).
-  kotdt   DateTime?
+  kotdt   DateTime? @db.Timestamptz(3)
   /// Party code (member).
   pcode   String?
   icode   Int?
   qty     Decimal?  @db.Decimal(14, 3)
   rate    Decimal?  @db.Decimal(14, 3)
   amt     Decimal?  @db.Decimal(14, 3)
-  tables  String?
   tableno String?
   cover   Int?
   waiter  String?
   invs    String?
   invno   String?
-  invdt   DateTime?
+  invdt   DateTime? @db.Timestamptz(3)
   /// Line discount (amount).
   disc    Decimal?  @db.Decimal(14, 3)
   /// Despite the name, the item's tax % (5, 18...), as in the old data.
@@ -324,7 +323,7 @@ model ItemTran {
   amt     Decimal?  @db.Decimal(14, 3)
   invs    String?
   invno   String?
-  invdt   DateTime?
+  invdt   DateTime? @db.Timestamptz(3)
   ddate   DateTime? @db.Date
   taxamt  Decimal?  @db.Decimal(14, 3)
   taxtype String?
@@ -359,7 +358,7 @@ model SaleTransaction {
   waiter   String?
   invs     String?
   invno    String?
-  invdt    DateTime?
+  invdt    DateTime? @db.Timestamptz(3)
   totamt   Decimal?  @db.Decimal(14, 3)
   st       Decimal?  @db.Decimal(14, 3)
   invamt   Decimal?  @db.Decimal(14, 3)
@@ -401,7 +400,7 @@ model BillSignedCopy {
   size          Int
   uploadedById  Int?
   uploadedBy    User?           @relation("BillSignedCopyUploadedBy", fields: [uploadedById], references: [id], onDelete: SetNull)
-  uploadedAt    DateTime        @default(now())
+  uploadedAt    DateTime        @default(now()) @db.Timestamptz(3)
 
   @@map("bill_signed_copy")
 }

@@ -1,5 +1,6 @@
 import { memberService } from '../services/member.service.js';
 import { sendSuccess, sendCreated } from '../utils/apiResponse.js';
+import { MODULES, hasPermission } from '../constants/permissions.js';
 
 export const memberController = {
   async list(req, res) {
@@ -16,8 +17,13 @@ export const memberController = {
   },
 
   async importMany(req, res) {
-    const result = await memberService.importMany(req.body.members, req.user);
-    sendSuccess(res, { data: result, message: `${result.created} of ${req.body.members.length} members imported` });
+    // Existing PCODEs are updated only for users who may update members.
+    const canUpdate = hasPermission(req.user, MODULES.MEMBERS, 'update');
+    const result = await memberService.importMany(req.body.members, req.user, { canUpdate });
+    sendSuccess(res, {
+      data: result,
+      message: `${result.created} added, ${result.updated} updated of ${req.body.members.length} members`,
+    });
   },
 
   async update(req, res) {

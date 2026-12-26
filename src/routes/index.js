@@ -7,6 +7,7 @@ import itemRoutes from './item.routes.js';
 import waiterRoutes from './waiter.routes.js';
 import kotRoutes from './kot.routes.js';
 import billRoutes from './bill.routes.js';
+import importRoutes from './import.routes.js';
 
 const router = Router();
 
@@ -32,5 +33,6 @@ router.use('/items', itemRoutes);
 router.use('/waiters', waiterRoutes);
 router.use('/kot', kotRoutes);
 router.use('/bills', billRoutes);
+router.use('/import', importRoutes);
 
 export default router;

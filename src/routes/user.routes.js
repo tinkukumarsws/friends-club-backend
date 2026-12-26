@@ -9,6 +9,7 @@ import {
   createUserSchema,
   updateUserSchema,
   deleteUserSchema,
+  importUsersSchema,
 } from '../validations/user.validation.js';
 
 /**
@@ -19,6 +20,8 @@ const router = Router();
 const can = (action) => requirePermission(MODULES.USERS, action);
 
 router.get('/', can('view'), validate(listUsersSchema), userController.list);
+// Import adds new user names and updates existing ones, so it needs both.
+router.post('/import', can('create'), can('update'), validate(importUsersSchema), userController.importMany);
 router.get('/:id', can('view'), validate(getUserSchema), userController.getById);
 router.post('/', can('create'), validate(createUserSchema), userController.create);
 router.patch('/:id', can('update'), validate(updateUserSchema), userController.update);

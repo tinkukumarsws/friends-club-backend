@@ -5,6 +5,9 @@ import { hashPassword } from '../utils/password.js';
 import { toPrismaPage, buildMeta } from '../utils/pagination.js';
 import { ROLES } from '../constants/roles.js';
 import { ACTIONS, hasPermission } from '../constants/permissions.js';
+import { importUserSchema } from '../validations/user.validation.js';
+import { toApiError } from '../middlewares/errorHandler.js';
+import { logger } from '../utils/logger.js';
 
 const buildWhere = ({ search, userType }) => ({
   ...(userType && { userType }),
@@ -111,6 +114,54 @@ export const userService = {
       },
       include: userInclude,
     });
+  },
+
+  /**
+   * Bulk import, matched by user name: a new one is added (name and password required), an
+   * existing one updated with the values sent (password only when sent). The same rules as the
+   * Users screen apply (only an admin manages admins, you can't change your own role...).
+   * Permissions aren't imported: a new EMP user starts with none.
+   * @returns {{ created, updated, results: Array<{ row, success, action?, errors? }> }}
+   */
+  async importMany(rows, actor) {
+    const results = [];
+    for (const { row, data } of rows) {
+      const parsed = await importUserSchema.safeParseAsync(data);
+      if (!parsed.success) {
+        results.push({ row, success: false, errors: parsed.error.issues.map((i) => i.message) });
+        continue;
+      }
+      const { username, ...values } = parsed.data;
+      try {
+        const existing = await prisma.user.findFirst({
+          where: { username: { equals: username, mode: 'insensitive' } },
+          select: { id: true },
+        });
+        if (existing) {
+          if (Object.keys(values).length) await this.update(existing.id, values, actor);
+          results.push({ row, success: true, action: 'updated' });
+          continue;
+        }
+        const missing = [!values.name && 'NAME', !values.password && 'PASSWORD'].filter(Boolean);
+        if (missing.length) {
+          results.push({ row, success: false, errors: [`New user: ${missing.join(' and ')} required`] });
+          continue;
+        }
+        await this.create({ userType: ROLES.EMP, isActive: true, permissions: [], ...values, username }, actor);
+        results.push({ row, success: true, action: 'created' });
+      } catch (error) {
+        const apiError = toApiError(error);
+        if (!apiError) logger.error(`user import row ${row}`, error);
+        // Database down: every remaining row would fail the same way.
+        if (apiError?.statusCode === 503) throw apiError;
+        results.push({ row, success: false, errors: [apiError?.message ?? 'Could not save this row'] });
+      }
+    }
+    return {
+      created: results.filter((r) => r.action === 'created').length,
+      updated: results.filter((r) => r.action === 'updated').length,
+      results,
+    };
   },
 
   async remove(id, actor) {

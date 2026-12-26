@@ -12,7 +12,7 @@ import { MEMBER_SEARCH_RANK } from './member.service.js';
  * from its rows (see toKot) and uses the KOT No as its id.
  *
  * Column meanings follow the old system:
- *   pcode = member code (members.member_id), waiter = waiters.waiter_no, tables = tableno,
+ *   pcode = member code (members.member_id), waiter = waiters.waiter_no, tableno = table,
  *   kitchen = the item's category, disc = line discount (amount), taxamt = the item's tax %,
  *   invno empty (null, '' or '0') = not billed yet; the bill sets invs / invno / invdt.
  *   kotdt / invdt are date-time: there's no separate time column.
@@ -248,7 +248,6 @@ async function nextKotNo(tx) {
 /** The order's details, the same on every row of a KOT. */
 const headerColumns = (d) => ({
   pcode: d.memberId ?? null,
-  tables: d.tableNo ?? null,
   tableno: d.tableNo ?? null,
   cover: d.cover ?? null,
   waiter: d.waiterNo ?? null,
@@ -260,7 +259,7 @@ const headerColumns = (d) => ({
 const sentHeader = (data) => {
   const map = {
     memberId: ['pcode'],
-    tableNo: ['tables', 'tableno'],
+    tableNo: ['tableno'],
     cover: ['cover'],
     waiterNo: ['waiter'],
     invS: ['invs'],
@@ -388,7 +387,6 @@ export const kotService = {
       }
       const keep = {
         pcode: first.pcode,
-        tables: first.tables,
         tableno: first.tableno,
         cover: first.cover,
         waiter: first.waiter,

@@ -75,3 +75,30 @@ export const updateUserSchema = {
 };
 
 export const deleteUserSchema = { params: idParamSchema };
+
+/**
+ * One row of a users import, matched by user name. Permissions aren't imported (set them on the
+ * Users screen). Password is required only for a new user; blank keeps an existing one's.
+ */
+export const importUserSchema = z
+  .object({
+    username,
+    name: fields.name.optional(),
+    email: fields.optionalEmail,
+    mobile: fields.optionalMobile,
+    password: fields.password.optional(),
+    userType: userType.optional(),
+    isActive: z.boolean().optional(),
+  })
+  .strict();
+
+export const importUsersSchema = {
+  body: z
+    .object({
+      users: z
+        .array(z.object({ row: z.number().int().positive(), data: z.record(z.string(), z.unknown()) }))
+        .min(1, 'Send at least one user')
+        .max(100, 'At most 100 users per request'),
+    })
+    .strict(),
+};
